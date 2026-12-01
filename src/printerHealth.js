@@ -57,7 +57,9 @@ async function checkPrinter(printerName) {
 
 // After a job is sent: if Windows shows a job stuck in an error/offline state, remove it and say so, so the
 // server holds the job for a retry instead of the file printing twice later. Returns a problem text or null.
-async function stuckAfterSend(printerName, waitMs = 18000) {
+// Speed: first look after 1.5s (was 6s) and every 2.5s after. A healthy queue answers on the
+// first look; a real problem (offline, error, paper out) shows up within a few seconds.
+async function stuckAfterSend(printerName, waitMs = 12000) {
   const script = [
     "$ErrorActionPreference='SilentlyContinue'",
     "$n=$env:DF_PRINTER",
@@ -66,7 +68,7 @@ async function stuckAfterSend(printerName, waitMs = 18000) {
     "@(Get-PrintJob -PrinterName $p.Name | ForEach-Object { @{ id = $_.ID; status = [string]$_.JobStatus } }) | ConvertTo-Json -Compress -Depth 3",
   ].join('\n');
   const started = Date.now();
-  await new Promise(r => setTimeout(r, 6000));
+  await new Promise(r => setTimeout(r, 1500));
   let badSeen = 0;
   while (Date.now() - started < waitMs) {
     const out = await run(printerName, script, 8000);
@@ -82,7 +84,7 @@ async function stuckAfterSend(printerName, waitMs = 18000) {
       await run(printerName, rm, 8000);
       return 'not responding (the job was stuck in the Windows queue and has been cancelled)';
     }
-    await new Promise(r => setTimeout(r, 4000));
+    await new Promise(r => setTimeout(r, 2500));
   }
   return null;
 }

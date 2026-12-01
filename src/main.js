@@ -28,7 +28,7 @@ const CLOUD_URL = 'https://docufast-nu.vercel.app';
 // database policies; all real data still goes through the authenticated API.
 const SUPABASE_URL = 'https://chqennbbwkyhmemfubtj.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNocWVubmJid2t5aG1lbWZ1YnRqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTMxNjY3NDAsImV4cCI6MjEwODc0Mjc0MH0.SDpg_abhMEO4lNmeOUguSFteEt3kecDu-7SxdfwbKSU';
-const PUSH_FALLBACK_POLL_MS = 60000; // safety poll while the live connection is healthy (a missed wake-up costs at most a minute)
+const PUSH_FALLBACK_POLL_MS = 20000; // safety poll while the live connection is healthy (a missed wake-up costs at most ~20s)
 
 const Store = require('electron-store');
 const store = new Store({
@@ -1413,11 +1413,22 @@ async function handleJobInner(job, cloudUrl, agentKey) {
   try {
     // Do not spend the customer's paper or time if the printer cannot print: the job is held and
     // the server tries it again automatically after the shop has fixed the printer.
-    const problem = await printerProblem(store.get('printerName'));
-    if (problem) throw new Error(`The printer is ${problem}. It will print automatically once that is fixed.`);
-
+    // Speed: the printer check (a slow Windows PowerShell call) used to run BEFORE the download.
+    // The background monitor checks the printer every 15s, so a fresh "ready" result is reused;
+    // otherwise the check runs at the same time as the download instead of before it.
+    const t0 = Date.now();
+    const cached = stats.printer;
+    const fresh = cached && cached.checkedAt && Date.now() - Date.parse(cached.checkedAt) < 30000;
+    const checkP = fresh && (cached.state === 'ready' || cached.state === 'unknown')
+      ? Promise.resolve(null)
+      : printerProblem(store.get('printerName'));
     const pre = prefetched.get(job.code); prefetched.delete(job.code);
-    const buffer = pre ? await pre.catch(() => downloadWithRetry(fetch, job.blobUrl)) : await downloadWithRetry(fetch, job.blobUrl);
+    const downloadP = pre ? pre.catch(() => downloadWithRetry(fetch, job.blobUrl)) : downloadWithRetry(fetch, job.blobUrl);
+    downloadP.catch(() => {});
+    const problem = await checkP;
+    if (problem) throw new Error(`The printer is ${problem}. It will print automatically once that is fixed.`);
+    const buffer = await downloadP;
+    const tReady = Date.now();
     fs.writeFileSync(tempPath, buffer);
     logPrint(`JOB ${job.code} "${job.filename}" ${buffer.length} bytes, attempt ${job.attempt || 1}, copies=${job.copies} color=${job.colorMode} duplex=${job.duplex}`);
 
@@ -1427,8 +1438,10 @@ async function handleJobInner(job, cloudUrl, agentKey) {
     } else {
       await printFile(printablePath, job.copies, job.colorMode, job.duplex, job.exactSize);
     }
+    const tSent = Date.now();
     const stuck = await stuckAfterSend(store.get('printerName'));
     if (stuck) { monitorPrinter(); throw new Error(`The printer is ${stuck}. It will print automatically once the printer is fixed.`); }
+    const tChecked = Date.now();
     rememberPrinted(job.code);
     // The job is now with Windows. If the printer reports a fault shortly after, tell the shop.
     setTimeout(async () => {
@@ -1437,6 +1450,8 @@ async function handleJobInner(job, cloudUrl, agentKey) {
     }, 20000);
 
     const reported = await postResult(cloudUrl, agentKey, job.code, { success: true });
+    const s1 = (a, b) => ((b - a) / 1000).toFixed(1) + 's';
+    logPrint(`TIMING ${job.code}: check+download ${s1(t0, tReady)}, prepare+send to printer ${s1(tReady, tSent)}, queue check ${s1(tSent, tChecked)}, report ${s1(tChecked, Date.now())}, total ${s1(t0, Date.now())}`);
     if (!reported) logPrint(`  -> printed ${job.code} but could not report it to the server yet; it will be re-reported on the next poll`);
     else forgetPrinted(job.code); // server knows now; keeps the guard from blocking a later Reprint
 
