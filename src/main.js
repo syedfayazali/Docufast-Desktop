@@ -28,7 +28,7 @@ const CLOUD_URL = 'https://docufast-nu.vercel.app';
 // database policies; all real data still goes through the authenticated API.
 const SUPABASE_URL = 'https://chqennbbwkyhmemfubtj.supabase.co';
 const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImNocWVubmJid2t5aG1lbWZ1YnRqIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTMxNjY3NDAsImV4cCI6MjEwODc0Mjc0MH0.SDpg_abhMEO4lNmeOUguSFteEt3kecDu-7SxdfwbKSU';
-const PUSH_FALLBACK_POLL_MS = 300000; // safety poll while the live connection is healthy
+const PUSH_FALLBACK_POLL_MS = 60000; // safety poll while the live connection is healthy (a missed wake-up costs at most a minute)
 
 const Store = require('electron-store');
 const store = new Store({
@@ -133,6 +133,22 @@ let updateReady = false;   // an update has downloaded and is waiting to install
 let updateVersion = null;
 let pollTimer = null;
 let heartbeatTimer = null;
+let watchdogTimer = null;
+
+// node-fetch v3 silently IGNORES the `timeout` option (it was removed in v3), so every
+// "timeout: 20000" in this file did nothing: one stalled request on a flaky Wi-Fi/router
+// could hang forever and freeze the order loop while everything still looked green.
+// This wrapper turns `timeout` into a real deadline (it also covers reading the body).
+let nodeFetchFn = null;
+const DEFAULT_TIMEOUT_MS = 30000;
+async function getFetch() {
+  if (!nodeFetchFn) nodeFetchFn = (await import('node-fetch')).default;
+  return (url, opts = {}) => {
+    const { timeout, signal, ...rest } = opts;
+    const deadline = AbortSignal.timeout(timeout || DEFAULT_TIMEOUT_MS);
+    return nodeFetchFn(url, { ...rest, signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
+  };
+}
 let shopDataTimer = null;
 let printerId = null;
 
@@ -292,7 +308,7 @@ function installUpdateWhenIdle(version) {
 let authWindow = null;
 
 async function cloudFetch(pathname, opts = {}) {
-  const fetch = (await import('node-fetch')).default;
+  const fetch = (await getFetch());
   const headers = { 'Content-Type': 'application/json', 'x-machine-id': machineId, ...(opts.headers || {}) };
   const t = store.get('session');
   if (t) headers.Authorization = 'Bearer ' + t;
@@ -354,7 +370,7 @@ async function signOutLocal() {
   try { await cloudFetch('/api/app/logout', { method: 'POST', body: {} }); } catch {}
   store.set('session', ''); store.set('accountEmail', ''); store.set('agentKey', ''); store.set('setupDone', false);
   stats.account = null; stats.connected = false; stats.shopName = null;
-  if (agentRunning) { clearInterval(pollTimer); clearInterval(heartbeatTimer); clearInterval(shopDataTimer); agentRunning = false; try { if (pushHandle) pushHandle.stop(); } catch {} pushHandle = null; stats.push = 'off'; }
+  if (agentRunning) { clearInterval(pollTimer); clearInterval(heartbeatTimer); clearInterval(shopDataTimer); clearInterval(watchdogTimer); agentRunning = false; try { if (pushHandle) pushHandle.stop(); } catch {} pushHandle = null; stats.push = 'off'; }
   if (dashboardWindow && !dashboardWindow.isDestroyed()) { dashboardWindow.removeAllListeners('close'); dashboardWindow.destroy(); dashboardWindow = null; }
   updateTrayMenu(); openDashboard();
 }
@@ -588,7 +604,7 @@ ipcMain.handle('get-asset-url', (_, name) => {
 ipcMain.handle('retry-job', async (_, code, reprint = false) => {
   const agentKey = store.get('agentKey');
   try {
-    const fetch = (await import('node-fetch')).default;
+    const fetch = (await getFetch());
     const res = await fetch(`${CLOUD_URL}/api/admin/jobs/${encodeURIComponent(code)}/retry${reprint ? '?reprint=1' : ''}`, {
       method: 'POST',
       headers: { 'x-agent-key': agentKey },
@@ -780,7 +796,7 @@ function makeTestPdf(lines) {
 // another PC, instead of the app quietly failing to print later.
 ipcMain.handle('verify-key', async (_, key) => {
   try {
-    const fetch = (await import('node-fetch')).default;
+    const fetch = (await getFetch());
     const res = await fetch(`${CLOUD_URL}/api/agent/heartbeat`, {
       method: 'POST',
       headers: {
@@ -832,7 +848,9 @@ function startPushConnection() {
       onReason: r => { stats.pushReason = r; updateTrayMenu(); },
       onWake: () => {
         logPrint('push: wake-up received');
-        if (isPolling) wakePending = true; else pollOnce();
+        if (!isPolling) pollOnce();
+        else if (pollPhase === 'network' && Date.now() - pollStartedAt > 10000) releaseStuckPoll('new order while a server check hung');
+        else wakePending = true;
       },
       onState: s => {
         stats.push = s;
@@ -864,7 +882,9 @@ function startAgent() {
   // sits idle between customers. Both now fire immediately around actual
   // work (see handleJob below) and only fall back to a periodic call here
   // to keep "online" status from going stale during long idle stretches.
-  heartbeatTimer = setInterval(heartbeat, 180000);     // idle fallback: every 3 min
+  heartbeatTimer = setInterval(heartbeat, 60000);      // every minute: keeps "online" fresh and reports waiting orders
+  if (watchdogTimer) clearInterval(watchdogTimer);
+  watchdogTimer = setInterval(watchdogTick, 15000);    // un-sticks the order loop (see watchdogTick)
   shopDataTimer = setInterval(fetchShopData, 600000);  // idle fallback: every 10 min
 }
 
@@ -883,7 +903,7 @@ async function fetchShopData() {
   if (!agentKey) return;
 
   try {
-    const fetch = (await import('node-fetch')).default;
+    const fetch = (await getFetch());
     const res = await fetch(`${CLOUD_URL}/api/admin/jobs`, {
       headers: { 'x-shop-key': agentKey },
       timeout: 20000,
@@ -960,7 +980,7 @@ async function heartbeat() {
   if (!agentKey) return;
 
   try {
-    const fetch = (await import('node-fetch')).default;
+    const fetch = (await getFetch());
     const body = { printerName: store.get('printerName') || 'DocuFast Printer', printerId };
     const res = await fetch(`${CLOUD_URL}/api/agent/heartbeat`, {
       method: 'POST',
@@ -982,6 +1002,11 @@ async function heartbeat() {
       if (data.printerId) printerId = data.printerId;
       stats.connected = true;
       stats.duplicateKey = false;
+      // The server says paid orders are waiting for this shop: make sure we're fetching them.
+      if (data.waiting > 0 && !store.get('paused')) {
+        if (!isPolling) pollOnce();
+        else if (pollIsStuck()) releaseStuckPoll('heartbeat reports waiting orders');
+      }
     } else if (res.status === 409) {
       const data = await res.json().catch(() => ({}));
       handleDuplicateKey(data.message);
@@ -1022,6 +1047,37 @@ function handleDuplicateKey(message) {
 
 let pollStartedAt = 0;
 let isPolling = false; // guards against overlapping poll cycles (see below)
+let pollCycle = 0;      // id of the cycle that currently holds the lock
+let pollPhase = 'idle'; // 'network' while talking to the server, 'printing' while a job prints
+const inProgress = new Set(); // job codes being printed right now: never start the same one twice
+const NETWORK_STUCK_MS = 45 * 1000;   // a server check can't legitimately take this long (requests time out at 20s)
+const PRINTING_STUCK_MS = 4 * 60 * 1000; // a print that has not finished by now is left to its own timeout
+
+// Releases the lock from a cycle that is stuck, so new orders keep flowing. Safe because a
+// released cycle can no longer clear the lock of a newer one (cycle ids) and a job that is
+// still printing is never started again (inProgress).
+function releaseStuckPoll(reason) {
+  logPrint(`WATCHDOG: ${reason} - starting a fresh check`);
+  pollCycle++;
+  isPolling = false;
+  pollPhase = 'idle';
+  pollOnce();
+}
+function pollIsStuck() {
+  if (!isPolling) return false;
+  const age = Date.now() - pollStartedAt;
+  return (pollPhase === 'printing' ? age > PRINTING_STUCK_MS : age > NETWORK_STUCK_MS);
+}
+// Runs every 15s, independent of push and of the poll timer.
+function watchdogTick() {
+  if (!agentRunning || stats.duplicateKey) return;
+  if (pollIsStuck()) return releaseStuckPoll(`check stuck for ${Math.round((Date.now() - pollStartedAt) / 1000)}s (${pollPhase})`);
+  // The poll timer itself could die (sleep/resume, timer drift): if no check has finished
+  // for well over its interval, run one now.
+  const every = stats.push === 'connected' ? PUSH_FALLBACK_POLL_MS : (store.get('pollMs') || 10000);
+  const last = stats.lastPoll ? Date.parse(stats.lastPoll) : 0;
+  if (!isPolling && Date.now() - last > every * 2 + 15000) { logPrint('WATCHDOG: no check for too long - checking now'); pollOnce(); }
+}
 
 async function pollOnce() {
   // Without this guard, a print job that takes longer than the poll
@@ -1030,16 +1086,17 @@ async function pollOnce() {
   // printing. The cloud hasn't marked that job "printed" yet at that point,
   // so the second cycle could see it as still pending and print it again —
   // a customer getting two physical copies of something they paid for once.
-  // Watchdog: if a cycle has somehow been "running" for 15 minutes it is stuck; let a new one start.
-  if (isPolling && Date.now() - pollStartedAt > 15 * 60 * 1000) { logPrint('WATCHDOG: poll cycle stuck for 15 min, restarting it'); isPolling = false; }
+  if (pollIsStuck()) { logPrint('WATCHDOG: previous check stuck, releasing it'); pollCycle++; isPolling = false; }
   if (isPolling) return;
   isPolling = true; pollStartedAt = Date.now();
+  const myCycle = ++pollCycle;
+  pollPhase = 'network';
 
   const agentKey = store.get('agentKey');
-  if (!agentKey) { isPolling = false; return; }
+  if (!agentKey) { isPolling = false; pollPhase = 'idle'; return; }
 
   try {
-    const fetch = (await import('node-fetch')).default;
+    const fetch = (await getFetch());
     const headers = { 'x-agent-key': agentKey, 'x-machine-id': machineId };
     if (printerId) headers['x-printer-id'] = printerId;
 
@@ -1062,17 +1119,22 @@ async function pollOnce() {
     // Paused (paper out, printer being fixed...): stay connected and keep
     // counting pending jobs, but don't start any print until resumed.
     if (!store.get('paused')) {
-      for (let i = 0; i < data.jobs.length; i++) {
-        prefetchJob(data.jobs[i + 1]); // download the next file while this one prints
-        await handleJob(data.jobs[i], CLOUD_URL, agentKey);
+      const todo = data.jobs.filter(j => !inProgress.has(j.code));
+      for (let i = 0; i < todo.length; i++) {
+        if (myCycle !== pollCycle) break; // the watchdog started a newer cycle; let it carry on
+        prefetchJob(todo[i + 1]); // download the next file while this one prints
+        pollPhase = 'printing'; pollStartedAt = Date.now();
+        await handleJob(todo[i], CLOUD_URL, agentKey);
+        pollPhase = 'network';
       }
     }
   } catch {
     stats.connected = false;
     updateTrayMenu();
   } finally {
-    isPolling = false;
-    prefetched.clear();
+    // Only the cycle that still owns the lock may release it (a stuck cycle the watchdog
+    // replaced must not unlock the newer one).
+    if (myCycle === pollCycle) { isPolling = false; pollPhase = 'idle'; prefetched.clear(); }
   }
   broadcastStats();
   // A wake-up arrived while we were busy printing: check again right away.
@@ -1206,7 +1268,7 @@ async function printImageWindows(filePath, copies, colorMode, duplex) {
 }
 
 async function postResult(cloudUrl, agentKey, code, body, tries = 4) {
-  const fetch = (await import('node-fetch')).default;
+  const fetch = (await getFetch());
   for (let i = 0; i < tries; i++) {
     try {
       const r = await fetch(`${cloudUrl}/api/agent/${code}/result`, {
@@ -1272,13 +1334,19 @@ async function monitorPrinter() {
 const prefetched = new Map();
 function prefetchJob(job) {
   if (!job || !job.blobUrl || prefetched.has(job.code) || (store.get('printedCodes') || []).includes(job.code)) return;
-  const p = (async () => { const f = (await import('node-fetch')).default; return downloadWithRetry(f, job.blobUrl); })();
+  const p = (async () => { const f = (await getFetch()); return downloadWithRetry(f, job.blobUrl); })();
   p.catch(() => {}); // a failure is handled when the job itself starts
   prefetched.set(job.code, p);
 }
 
 async function handleJob(job, cloudUrl, agentKey) {
-  const fetch = (await import('node-fetch')).default;
+  if (inProgress.has(job.code)) return;
+  inProgress.add(job.code);
+  try { return await handleJobInner(job, cloudUrl, agentKey); } finally { inProgress.delete(job.code); }
+}
+
+async function handleJobInner(job, cloudUrl, agentKey) {
+  const fetch = (await getFetch());
 
   // Already printed on this PC, the cloud just never got the report.
   if ((store.get('printedCodes') || []).includes(job.code)) {
