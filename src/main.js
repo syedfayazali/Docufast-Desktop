@@ -1312,14 +1312,25 @@ async function postResult(cloudUrl, agentKey, code, body, tries = 4) {
   return false;
 }
 
+// Each try is capped at 25s (60s before, so a stuck lookup cost a full minute per try). From the
+// second try on, a file link on another DocuFast address is fetched from CLOUD_URL instead: the
+// PC is already talking to that host, so a slow or failing address lookup can't block the print.
+function sameHostLink(link) {
+  try {
+    const u = new URL(link), c = new URL(CLOUD_URL);
+    if (u.pathname.startsWith('/api/files/') && u.host !== c.host) { u.protocol = c.protocol; u.host = c.host; return u.toString(); }
+  } catch { /* leave it as it is */ }
+  return link;
+}
 async function downloadWithRetry(fetch, blobUrl, tries = 3) {
   let lastErr;
   for (let i = 0; i < tries; i++) {
     try {
-      const r = await fetch(blobUrl, { timeout: 60000 });
+      const link = i === 0 ? blobUrl : sameHostLink(blobUrl);
+      const r = await fetch(link, { timeout: 25000 });
       if (!r.ok) throw new Error(`Download failed (HTTP ${r.status})`);
       return Buffer.from(await r.arrayBuffer());
-    } catch (e) { lastErr = e; await new Promise(r => setTimeout(r, 1500 * (i + 1))); }
+    } catch (e) { lastErr = e; logPrint(`  download try ${i + 1} failed: ${String(e.message).slice(0, 160)}`); await new Promise(r => setTimeout(r, 1000)); }
   }
   throw lastErr;
 }
