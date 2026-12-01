@@ -182,6 +182,12 @@ app.on('second-instance', () => { if (authWindow && !authWindow.isDestroyed()) {
 app.whenReady().then(init);
 app.on('window-all-closed', e => e.preventDefault()); // stay alive even if window closed
 
+// Closing the dashboard only hides it (printing goes on in the background). But when the app
+// itself is quitting (tray "Quit", installing an update, Windows shutting down) the window must
+// really close, or the quit is cancelled and the update never installs.
+let appQuitting = false;
+app.on('before-quit', () => { appQuitting = true; });
+
 async function init() {
   createTray();
   machineId = await getMachineId();
@@ -245,6 +251,30 @@ function sweepTempFiles(minAgeMs) {
 // target and no admin-elevation requirement (see the requestedExecutionLevel
 // fix from earlier) installs silently without a UAC prompt or SmartScreen
 // interrupting an unattended background update.
+// Install a downloaded update: stop everything, let the windows really close, then run the
+// installer silently and reopen. If the app is somehow still running 25s later, say so.
+function installDownloadedUpdate(source) {
+  appQuitting = true;
+  logPrint(`UPDATE installing (${source})`);
+  try { if (pollTimer) clearInterval(pollTimer); if (watchdogTimer) clearInterval(watchdogTimer); } catch {}
+  setTimeout(() => {
+    try {
+      BrowserWindow.getAllWindows().forEach(w => { try { w.removeAllListeners('close'); } catch {} });
+      autoUpdater.quitAndInstall(true, true); // silent install, then reopen
+    } catch (e) {
+      appQuitting = false;
+      logPrint(`UPDATE ERROR installing: ${e.message}`);
+      stats.update = { ...stats.update, state: 'error', error: e.message }; broadcastStats();
+    }
+  }, 500);
+  setTimeout(() => {
+    appQuitting = false;
+    logPrint('UPDATE ERROR: the app did not close to install the update');
+    stats.update = { ...stats.update, state: 'ready', error: '' }; broadcastStats();
+    try { new Notification({ title: 'DocuFast — Update not installed yet', body: 'Please restart the computer, or quit DocuFast from the tray and open it again.', icon: assetPath('icon.ico') }).show(); } catch {}
+  }, 25000).unref?.();
+}
+
 function setupAutoUpdate() {
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
@@ -294,10 +324,7 @@ function installUpdateWhenIdle(version) {
     store.set('lastAutoInstall', { version, at: Date.now() });
     stats.update = { ...stats.update, state: 'installing' }; broadcastStats();
     new Notification({ title: 'DocuFast is updating', body: `Installing version ${version}. DocuFast will reopen in a few seconds.`, icon: assetPath('icon.ico') }).show();
-    setTimeout(() => {
-      try { autoUpdater.quitAndInstall(true, true); } // silent install, then reopen
-      catch (e) { console.error('Auto-install failed:', e.message); installWaiting = false; }
-    }, 3000);
+    setTimeout(() => installDownloadedUpdate('automatic, printer idle'), 3000);
   };
   tryNow();
 }
@@ -489,7 +516,7 @@ function updateTrayMenu() {
     { label: 'Open print log folder', click: () => { fs.mkdirSync(getLogDir(), { recursive: true }); shell.openPath(getLogDir()); } },
     { type: 'separator' },
     ...(updateReady ? [
-      { label: `⬇ Restart & update to v${updateVersion}`, click: () => autoUpdater.quitAndInstall(true, true) },
+      { label: `⬇ Restart & update to v${updateVersion}`, click: () => { stats.update = { ...stats.update, state: 'installing' }; broadcastStats(); installDownloadedUpdate('tray menu'); } },
       { type: 'separator' },
     ] : []),
     { label: 'Quit DocuFast Agent', click: () => { app.quit(); } },
@@ -535,6 +562,7 @@ function openDashboard(tab = 'dashboard') {
     }
   });
   dashboardWindow.on('close', e => {
+    if (appQuitting) return; // quitting for real (Quit, update, shutdown): let it close
     e.preventDefault();
     dashboardWindow.hide(); // hide instead of close — agent keeps running
     if (!store.get('trayNoticeShown') && store.get('agentKey')) {
@@ -709,7 +737,7 @@ ipcMain.handle('reconnect', async (_, target) => {
 ipcMain.handle('install-update', () => {
   if (!updateReady) return { ok: false, message: 'No downloaded update to install yet.' };
   stats.update = { ...stats.update, state: 'installing' }; broadcastStats();
-  setTimeout(() => { try { autoUpdater.quitAndInstall(true, true); } catch (e) { logPrint(`UPDATE ERROR installing: ${e.message}`); stats.update = { ...stats.update, state: 'error', error: e.message }; broadcastStats(); } }, 500);
+  installDownloadedUpdate('Install now button');
   return { ok: true };
 });
 ipcMain.handle('check-updates', async () => {
