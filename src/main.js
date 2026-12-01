@@ -20,6 +20,7 @@ app.setName('DocuFast Agent');
 
 // Cloud URL is baked in at build time — shops never need to enter this.
 // To update it, change this constant and rebuild the .exe.
+const pcReady = require('./pcReady');
 const CLOUD_URL = 'https://docufast-nu.vercel.app';
 
 // Live wake-up connection (Supabase Realtime). The anon key is public by
@@ -176,6 +177,7 @@ async function init() {
   // or power cut is removed now, and again every few hours.
   sweepTempFiles(0);
   setTimeout(monitorPrinter, 3000); setInterval(monitorPrinter, 15000);
+  if (process.platform === 'win32') setTimeout(() => ensurePdfEngine('startup').catch(() => {}), 8000);   // a PC with no PDF engine fixes itself
   setInterval(() => sweepTempFiles(30 * 60 * 1000), 3 * 60 * 60 * 1000);
 
   // After sleep, the poll/heartbeat setIntervals don't fire while the PC is
@@ -638,6 +640,38 @@ ipcMain.handle('preview-settings', async (_, draft) => {
   }
 });
 ipcMain.handle('detect-sumatra', () => resolveSumatraPath());
+
+// ---- PC readiness checklist ----
+let installingPdf = false;
+async function ensurePdfEngine(reason) {
+  if (resolveSumatraPath() || installingPdf) return { ok: !!resolveSumatraPath() };
+  installingPdf = true;
+  logPrint(`PDF engine missing (${reason}): installing SumatraPDF ${pcReady.SUMATRA_VERSION}`);
+  try {
+    const r = await pcReady.installSumatra(app.getPath('userData'));
+    if (r.ok) { store.set('sumatraPath', r.path); logPrint(`PDF engine installed at ${r.path} (sha256 ${r.sha256})`); }
+    else logPrint('PDF engine install failed: ' + r.error);
+    return r;
+  } finally { installingPdf = false; broadcastStats(); }
+}
+ipcMain.handle('install-pdf-engine', () => ensurePdfEngine('user asked'));
+ipcMain.handle('system-checks', async () => {
+  const pr = stats.printer || {};
+  const pdfPath = resolveSumatraPath();
+  const checks = [
+    pcReady.windowsCheck(),
+    await pcReady.internetCheck(CLOUD_URL),
+    { id: 'key', label: 'Shop linked', state: store.get('agentKey') ? (stats.duplicateKey ? 'bad' : 'ok') : 'bad',
+      detail: !store.get('agentKey') ? 'No shop key yet. Start your free trial or paste your key in Settings.' : stats.duplicateKey ? (stats.duplicateMessage || 'This shop key is in use on another PC.') : (stats.shopName || 'Linked') },
+    { id: 'printer', label: 'Printer', state: pr.state === 'ready' ? 'ok' : (pr.state === 'offline' || pr.state === 'error') ? 'bad' : 'warn',
+      detail: pr.state === 'ready' ? (store.get('printerName') || 'Windows default printer') + ' is ready' : (pr.detail || pr.label || 'Checking the printer…'), action: 'recheck' },
+    pdfPath ? { id: 'pdf', label: 'PDF printing engine', state: 'ok', detail: /resources/i.test(pdfPath) ? 'Built in' : 'Installed' }
+            : { id: 'pdf', label: 'PDF printing engine', state: installingPdf ? 'warn' : 'bad', detail: installingPdf ? 'Installing…' : 'Missing. Orders cannot print silently until this is installed.', action: installingPdf ? null : 'install-pdf' },
+    await pcReady.wordCheck(),
+    { id: 'test', label: 'Test page', state: store.get('testPrinted') ? 'ok' : 'warn', detail: store.get('testPrinted') ? 'A test page has been printed' : 'Print one test page to check paper size and margins.', action: store.get('testPrinted') ? null : 'test-print' },
+  ];
+  return { checks, ready: checks.filter(c => c.id !== 'word' && c.id !== 'test').every(c => c.state === 'ok'), checkedAt: Date.now() };
+});
 ipcMain.handle('open-log-folder', () => { fs.mkdirSync(getLogDir(), { recursive: true }); return shell.openPath(getLogDir()); });
 ipcMain.handle('get-log-tail', (_, lines = 40) => {
   try {
@@ -1344,6 +1378,8 @@ function resolveSumatraPath() {
   if (stored && fs.existsSync(stored)) return stored;
 
   const candidates = [
+    pcReady.bundledSumatra(app.isPackaged ? path.join(process.resourcesPath, 'assets') : path.join(__dirname, '..', 'assets')),  // shipped inside the installer
+    pcReady.downloadedSumatra(app.getPath('userData')),                                                                       // fetched on first run
     path.join(os.homedir(), 'AppData', 'Local', 'SumatraPDF', 'SumatraPDF.exe'),
     'C:\\Program Files\\SumatraPDF\\SumatraPDF.exe',
     'C:\\Program Files (x86)\\SumatraPDF\\SumatraPDF.exe',

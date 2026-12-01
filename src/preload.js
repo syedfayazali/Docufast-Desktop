@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld('docufast', {
   installUpdate: () => ipcRenderer.invoke('install-update'),
   setPaused: (p) => ipcRenderer.invoke('set-paused', p),
   testPrint: () => ipcRenderer.invoke('test-print'),
+  systemChecks: () => ipcRenderer.invoke('system-checks'),
+  installPdfEngine: () => ipcRenderer.invoke('install-pdf-engine'),
 
   // Account (email sign-in, registration, subscription)
   requestCode: (email) => ipcRenderer.invoke('acct-request-code', email),

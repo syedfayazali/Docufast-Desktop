@@ -565,3 +565,34 @@ function paintPlanBar(b) {
   }
 }
 
+
+
+/* ================= PC readiness checklist ================= */
+let pcBusy = false;
+const PC_ACTIONS = {
+  'install-pdf': { label: 'Install now', go: async () => { const r = await window.docufast.installPdfEngine(); toast(r && r.ok ? 'PDF printing engine installed.' : ('Could not install: ' + ((r && r.error) || 'unknown error'))); } },
+  'libreoffice': { label: 'Get LibreOffice', go: async () => { window.docufast.openUrl('https://www.libreoffice.org/download/download-libreoffice/'); } },
+  'test-print': { label: 'Print test page', go: async () => { await runTestPrintHome(); } },
+  'recheck': { label: 'Check again', go: async () => { try { await window.docufast.reconnect('printer'); } catch {} } },
+};
+async function loadPcChecks(manual) {
+  if (pcBusy || !window.docufast.systemChecks) return;
+  pcBusy = true;
+  const btn = $('pcRecheck'); if (manual) { btn.disabled = true; btn.textContent = 'Checking…'; }
+  try {
+    const r = await window.docufast.systemChecks();
+    const bad = r.checks.filter(c => c.state === 'bad').length, warn = r.checks.filter(c => c.state === 'warn').length;
+    $('pcCard').style.display = (bad || warn || manual) ? 'block' : 'none';
+    $('pcTitle').textContent = bad ? 'This PC is not ready for orders yet' : warn ? 'Almost ready' : 'This PC is ready for orders';
+    $('pcSub').textContent = bad ? 'Fix the red items below so paid orders can print.' : warn ? 'Everything needed for most orders works. The yellow items are worth fixing.' : 'Everything checks out.';
+    $('pcList').innerHTML = r.checks.map((c, i) => {
+      const a = c.action && PC_ACTIONS[c.action];
+      return `<li class="${c.state}"><span class="dot">${c.state === 'ok' ? '✓' : c.state === 'warn' ? '!' : '✕'}</span><div class="t"><b>${esc(c.label)}</b><span>${esc(c.detail || '')}</span></div>${a ? `<button class="btn sm ${c.state === 'bad' ? 'primary' : ''}" data-i="${i}">${esc(a.label)}</button>` : ''}</li>`;
+    }).join('');
+    $('pcList').querySelectorAll('button').forEach(b => { b.onclick = async () => { b.disabled = true; await PC_ACTIONS[r.checks[+b.dataset.i].action].go(); pcBusy = false; loadPcChecks(true); }; });
+  } catch { /* leave the last result in place */ }
+  pcBusy = false; btn.disabled = false; btn.textContent = 'Check again';
+}
+$('pcRecheck').onclick = () => loadPcChecks(true);
+setTimeout(loadPcChecks, 2500);
+setInterval(() => { if (!document.hidden) loadPcChecks(); }, 60000);

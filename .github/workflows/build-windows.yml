@@ -28,6 +28,25 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
+      # Ships SumatraPDF inside the installer so a shop PC prints PDFs with nothing else to install.
+      # If the download fails, the build still succeeds: the app then installs it itself on first run.
+      - name: Fetch SumatraPDF (bundled copy)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $ver = '3.5.2'
+          $urls = @("https://www.sumatrapdfreader.org/dl/rel/$ver/SumatraPDF-$ver-64.zip", "https://github.com/sumatrapdfreader/sumatrapdf/releases/download/${ver}rel/SumatraPDF-$ver-64.zip")
+          $zip = Join-Path $env:RUNNER_TEMP 'sumatra.zip'
+          $ok = $false
+          foreach ($u in $urls) { try { Invoke-WebRequest -Uri $u -OutFile $zip -UseBasicParsing; if ((Get-Item $zip).Length -gt 1000000) { $ok = $true; break } } catch { Write-Host "failed: $u" } }
+          if (-not $ok) { throw 'Could not download SumatraPDF' }
+          $tmp = Join-Path $env:RUNNER_TEMP 'sumatra'
+          Expand-Archive -Path $zip -DestinationPath $tmp -Force
+          $exe = Get-ChildItem $tmp -Filter *.exe -Recurse | Select-Object -First 1
+          New-Item -ItemType Directory -Force -Path assets/sumatra | Out-Null
+          Copy-Item $exe.FullName assets/sumatra/SumatraPDF.exe -Force
+          Write-Host ("Bundled " + $exe.Name + " sha256 " + (Get-FileHash assets/sumatra/SumatraPDF.exe -Algorithm SHA256).Hash)
+
       - name: Build and publish installer
         run: npx electron-builder --win nsis --x64 --publish always
         env:

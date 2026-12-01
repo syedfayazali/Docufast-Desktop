@@ -1,6 +1,6 @@
 {
   "name": "docufast-agent",
-  "version": "2.1.10",
+  "version": "2.1.11",
   "description": "DocuFast India \u2014 print shop app for Windows",
   "main": "src/main.js",
   "scripts": {
@@ -55,7 +55,8 @@
       "dashboard/**/*",
       "assets/**/*",
       "node_modules/**/*",
-      "package.json"
+      "package.json",
+      "!assets/sumatra/**"
     ],
     "publish": {
       "provider": "github",
