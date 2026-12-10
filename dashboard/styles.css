@@ -262,3 +262,16 @@ input[readonly] { background:#F7F9FC; }
 .pc-list .t { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
 .pc-list .t b { font-size:13.5px; }
 .pc-list .t span { font-size:12.5px; color:var(--slate, #5b6578); overflow-wrap:anywhere; }
+
+/* PC Pro: a printer for each kind of order */
+.pro-chip { display:inline-block; margin-left:8px; padding:2px 8px; border-radius:99px; background:#FFF4DC; color:#9A5B00; font:700 10.5px 'Inter',sans-serif; letter-spacing:.04em; vertical-align:middle; }
+.multi-grid { display:grid; grid-template-columns:1fr; gap:4px; margin-top:12px; }
+#multiCard select:disabled { opacity:.55; }
+#multiCard .info-box { margin:10px 0 0; }
+.printer-line { font-size:11px; color:var(--slate); margin-top:2px; max-width:180px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+
+/* Glossy-paper orders waiting for glossy paper */
+.banner.glossy { display:block; background:#F7F0FF; border:1px solid #D8B4FE; color:#4C1D95; border-radius:12px; padding:12px 14px; margin-bottom:12px; }
+.banner.glossy .gb-head strong { display:block; font-size:14px; }
+.banner.glossy .gb-head span { font-size:12.5px; }
+.banner.glossy .gb-row { display:grid; grid-template-columns:90px 1fr 70px auto; gap:10px; align-items:center; margin-top:8px; padding-top:8px; border-top:1px solid #E9D5FF; font-size:13px; }

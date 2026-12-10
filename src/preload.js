@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('docufast', {
   getPrinters: () => ipcRenderer.invoke('get-printers'),
   getAssetUrl: (name) => ipcRenderer.invoke('get-asset-url', name),
   retryJob: (code, reprint) => ipcRenderer.invoke('retry-job', code, !!reprint),
+  paperReady: (code) => ipcRenderer.invoke('paper-ready', code),
   openUrl: (url) => ipcRenderer.invoke('open-url', url),
   getPrinterInfo: (name) => ipcRenderer.invoke('get-printer-info', name),
   previewSettings: (draft) => ipcRenderer.invoke('preview-settings', draft),
@@ -22,7 +23,7 @@ contextBridge.exposeInMainWorld('docufast', {
   reconnect: (target) => ipcRenderer.invoke('reconnect', target),
   installUpdate: () => ipcRenderer.invoke('install-update'),
   setPaused: (p) => ipcRenderer.invoke('set-paused', p),
-  testPrint: () => ipcRenderer.invoke('test-print'),
+  testPrint: (which) => ipcRenderer.invoke('test-print', which),
   systemChecks: () => ipcRenderer.invoke('system-checks'),
   installPdfEngine: () => ipcRenderer.invoke('install-pdf-engine'),
 

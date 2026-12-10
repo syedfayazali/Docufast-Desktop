@@ -36,6 +36,10 @@ const store = new Store({
     agentKey:    { type: 'string', default: '' },
     sumatraPath: { type: 'string', default: 'C:\\Users\\ADMIN\\AppData\\Local\\SumatraPDF\\SumatraPDF.exe' },
     printerName: { type: 'string', default: '' },
+    // PC Pro: a printer for each kind of order. Empty = use the main printer above.
+    printerBw:    { type: 'string', default: '' },   // black & white prints
+    printerColor: { type: 'string', default: '' },   // colour prints
+    printerPhoto: { type: 'string', default: '' },   // passport photo sheets and photo collages
     autoLaunch:  { type: 'boolean', default: true },
     pollMs:      { type: 'number', default: 10000 },
     setupDone:   { type: 'boolean', default: false },
@@ -575,9 +579,10 @@ function openDashboard(tab = 'dashboard') {
 }
 
 // ---- IPC handlers (dashboard ↔ main process) ----
-ipcMain.handle('get-config', () => ({ ...store.store, session: undefined, signedIn: !!store.get('session'), printedCodes: undefined, cloudUrl: CLOUD_URL, publicUrl: 'https://print.docufastindia.com', computerName: os.hostname(), appVersion: app.getVersion(), logDir: getLogDir() }));
+ipcMain.handle('get-config', () => ({ ...store.store, printerRouting, session: undefined, signedIn: !!store.get('session'), printedCodes: undefined, cloudUrl: CLOUD_URL, publicUrl: 'https://print.docufastindia.com', computerName: os.hostname(), appVersion: app.getVersion(), logDir: getLogDir() }));
 const SETTABLE = {
   agentKey: 'string', sumatraPath: 'string', printerName: 'string', autoLaunch: 'boolean',
+  printerBw: 'string', printerColor: 'string', printerPhoto: 'string',
   pollMs: 'number', livePush: 'boolean', imageEngine: 'string', paperSize: 'string', safePrint: 'boolean', scaling: 'string',
   orientation: 'string', colorPolicy: 'string', duplexPolicy: 'string', duplexEdge: 'string',
   trayBin: 'number', printTimeoutSec: 'number', paused: 'boolean', notifications: 'boolean',
@@ -629,6 +634,19 @@ ipcMain.handle('get-asset-url', (_, name) => {
 // Retry a failed job — same endpoint the web admin dashboard uses.
 // Must run here (main process), not the renderer, for the same CORS reason
 // as verify-key above.
+// The shop loaded glossy photo paper: let this glossy order print now.
+const glossyNotified = new Set();
+ipcMain.handle('paper-ready', async (_, code) => {
+  try {
+    const fetch = (await getFetch());
+    const res = await fetch(`${CLOUD_URL}/api/admin/jobs/${encodeURIComponent(String(code))}/paper-ready`, { method: 'POST', headers: { 'x-agent-key': store.get('agentKey') } });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); return { ok: false, error: d?.error || `Could not start printing (${res.status})` }; }
+    logPrint(`GLOSSY ${code}: shop loaded glossy paper, printing now`);
+    pollOnce();
+    return { ok: true };
+  } catch (e) { return { ok: false, error: `Could not reach the server — ${e.message}` }; }
+});
+
 ipcMain.handle('retry-job', async (_, code, reprint = false) => {
   const agentKey = store.get('agentKey');
   try {
@@ -757,8 +775,10 @@ ipcMain.handle('set-paused', (_, paused) => {
   if (!paused) pollOnce();
   return { ok: true };
 });
-ipcMain.handle('test-print', async () => {
-  const printerName = store.get('printerName');
+ipcMain.handle('test-print', async (_, which) => {
+  // which: undefined = main printer, or 'bw' | 'color' | 'photo' (PC Pro printers)
+  const key = { bw: 'printerBw', color: 'printerColor', photo: 'printerPhoto' }[which];
+  const printerName = (key && store.get(key)) || store.get('printerName');
   const file = path.join(os.tmpdir(), `docufast-testpage-${Date.now()}.pdf`);
   try {
     const info = await queryPrinterInfo(printerName);
@@ -774,7 +794,7 @@ ipcMain.handle('test-print', async () => {
       'and the diagonals should reach all four corners.',
     ]));
     if (!store.get('agentKey')) return { ok: false, error: 'Start your free trial to set up printing.' };
-    const settings = await printFile(file, 1, 'bw', false);
+    const settings = await printFile(file, 1, 'bw', false, false, printerName);
     store.set('testPrinted', true);
     return { ok: true, settings };
   } catch (e) {
@@ -1003,13 +1023,30 @@ function mergeJobHistory(cloudJobs) {
     .slice(0, 50);
 }
 
+// What this PC can print, from Windows: colour and double-sided. The server uses it so customers are
+// only offered options the shop can print (the owner can still change it in the shop portal).
+// color: the printer that gets colour orders can print colour. duplex: every printer this PC uses
+// for B&W and colour can print both sides. null = Windows could not tell (the option stays offered).
+async function printerCaps() {
+  try {
+    const names = [...new Set([printerFor({ kind: 'bw' }), printerFor({ kind: 'color' })])];
+    const infos = await Promise.all(names.map(n => queryPrinterInfo(n).catch(() => null)));
+    const colorInfo = infos[names.indexOf(printerFor({ kind: 'color' }))];
+    const color = colorInfo && colorInfo.known ? colorInfo.color : null;
+    const dup = infos.map(i => (i && i.known ? i.duplex : null));
+    const duplex = dup.some(v => v === false) ? false : dup.every(v => v === true) ? true : null;
+    // glossy: a photo printer is set up for glossy-paper orders (PC Pro), so they print without waiting.
+    return { color: color === true || color === false ? color : null, duplex, glossy: !!(printerRouting && store.get('printerPhoto')) };
+  } catch { return null; }
+}
+
 async function heartbeat() {
   const agentKey = store.get('agentKey');
   if (!agentKey) return;
 
   try {
     const fetch = (await getFetch());
-    const body = { printerName: store.get('printerName') || 'DocuFast Printer', printerId };
+    const body = { printerName: store.get('printerName') || 'DocuFast Printer', printerId, caps: await printerCaps() };
     const res = await fetch(`${CLOUD_URL}/api/agent/heartbeat`, {
       method: 'POST',
       headers: {
@@ -1140,6 +1177,12 @@ async function pollOnce() {
 
     const data = await res.json();
     stats.connected = true;
+    if (typeof data.printerRouting === 'boolean' && data.printerRouting !== printerRouting) { printerRouting = data.printerRouting; stats.printerRouting = printerRouting; heartbeat(); }
+    // Paid glossy-paper orders waiting until the shop loads glossy paper (no photo printer set up).
+    stats.glossyWaiting = Array.isArray(data.glossyWaiting) ? data.glossyWaiting.slice(0, 20) : [];
+    for (const g of stats.glossyWaiting) {
+      if (!glossyNotified.has(g.code)) { glossyNotified.add(g.code); notify('DocuFast — Load GLOSSY photo paper', `Order ${g.code} (${g.filename}) is paid for glossy photo paper. Load glossy paper, then press Print in DocuFast.`); }
+    }
     stats.pending = data.jobs.length;
     stats.lastPoll = new Date().toISOString();
     updateTrayMenu();
@@ -1245,8 +1288,7 @@ function isImageExt(ext) { return IMAGE_TYPES.has((ext || '').toLowerCase()); }
 // the picture instead of the whole page. Here the image is simply laid out
 // to fill the paper, centred and scaled to fit, and the driver gets a normal
 // page-sized job.
-async function printImageWindows(filePath, copies, colorMode, duplex) {
-  const printerName = store.get('printerName');
+async function printImageWindows(filePath, copies, colorMode, duplex, printerName = store.get('printerName')) {
   const htmlPath = filePath + '.print.html';
   const mimeOk = path.extname(filePath).toLowerCase();
   const paper = store.get('paperSize');
@@ -1349,6 +1391,13 @@ async function printerProblem(printerName) {
   return null;
 }
 
+// Same check for a second printer (PC Pro): does not change the main printer's status on screen.
+async function otherPrinterProblem(printerName) {
+  const h = await checkPrinter(printerName);
+  if (h.state === 'offline' || h.state === 'error') return h.state === 'offline' ? `offline: ${h.detail}` : h.label.toLowerCase();
+  return null;
+}
+
 // Keeps stats.printer fresh, tells the shop once when the printer goes bad and once when it recovers.
 let lastPrinterState = 'unknown';
 function setPrinterHealth(h) {
@@ -1378,6 +1427,18 @@ function prefetchJob(job) {
   prefetched.set(job.code, p);
 }
 
+// ---- Several printers (PC Pro) ----
+// The server says whether the shop's plan allows a printer for each kind of order, and tags every
+// order 'bw', 'color' or 'photo' (passport photo sheets, photo collages). A kind with no printer
+// chosen, or a plan with one printer, uses the main printer.
+let printerRouting = false;
+const routing = require('./printerRouting');
+const { orderKind } = routing;
+const printerFor = (job) => routing.printerFor(job, {
+  printerName: store.get('printerName'), printerBw: store.get('printerBw'),
+  printerColor: store.get('printerColor'), printerPhoto: store.get('printerPhoto'),
+}, printerRouting);
+
 async function handleJob(job, cloudUrl, agentKey) {
   if (inProgress.has(job.code)) return;
   inProgress.add(job.code);
@@ -1402,6 +1463,8 @@ async function handleJobInner(job, cloudUrl, agentKey) {
 
   const ext = path.extname(job.filename) || '.pdf';
   const tempPath = path.join(os.tmpdir(), `docufast-${job.code}${ext}`);
+  const target = printerFor(job);            // '' = Windows default printer
+  const isMain = target === (store.get('printerName') || '');
 
   const jobRecord = {
     code: job.code,
@@ -1411,6 +1474,7 @@ async function handleJobInner(job, cloudUrl, agentKey) {
     duplex: job.duplex,
     pages: job.pages,
     amount: job.amount || 0,
+    printer: printerRouting ? (target || 'Windows default printer') : null,   // shown in Orders (PC Pro)
     status: 'printing',
     startedAt: new Date().toISOString(),
     printedAt: null,
@@ -1430,9 +1494,10 @@ async function handleJobInner(job, cloudUrl, agentKey) {
     const t0 = Date.now();
     const cached = stats.printer;
     const fresh = cached && cached.checkedAt && Date.now() - Date.parse(cached.checkedAt) < 30000;
-    const checkP = fresh && (cached.state === 'ready' || cached.state === 'unknown')
+    // The background monitor watches the main printer; another printer is checked for this order.
+    const checkP = isMain && fresh && (cached.state === 'ready' || cached.state === 'unknown')
       ? Promise.resolve(null)
-      : printerProblem(store.get('printerName'));
+      : (isMain ? printerProblem(target) : otherPrinterProblem(target));
     const pre = prefetched.get(job.code); prefetched.delete(job.code);
     const downloadP = pre ? pre.catch(() => downloadWithRetry(fetch, job.blobUrl)) : downloadWithRetry(fetch, job.blobUrl);
     downloadP.catch(() => {});
@@ -1441,23 +1506,23 @@ async function handleJobInner(job, cloudUrl, agentKey) {
     const buffer = await downloadP;
     const tReady = Date.now();
     fs.writeFileSync(tempPath, buffer);
-    logPrint(`JOB ${job.code} "${job.filename}" ${buffer.length} bytes, attempt ${job.attempt || 1}, copies=${job.copies} color=${job.colorMode} duplex=${job.duplex}`);
+    logPrint(`JOB ${job.code} "${job.filename}" ${buffer.length} bytes, attempt ${job.attempt || 1}, copies=${job.copies} color=${job.colorMode} duplex=${job.duplex} kind=${orderKind(job)} printer="${target || '(Windows default)'}"${printerRouting ? '' : ' (one printer on this plan)'}`);
 
     printablePath = await makePrintable(tempPath, ext, buffer);
     if (isImageExt(ext) && store.get('imageEngine') !== 'sumatra' && !/^\.tiff?$/i.test(ext)) {
-      await printImageWindows(printablePath, job.copies, job.colorMode, job.duplex);
+      await printImageWindows(printablePath, job.copies, job.colorMode, job.duplex, target);
     } else {
-      await printFile(printablePath, job.copies, job.colorMode, job.duplex, job.exactSize);
+      await printFile(printablePath, job.copies, job.colorMode, job.duplex, job.exactSize, target);
     }
     const tSent = Date.now();
-    const stuck = await stuckAfterSend(store.get('printerName'));
-    if (stuck) { monitorPrinter(); throw new Error(`The printer is ${stuck}. It will print automatically once the printer is fixed.`); }
+    const stuck = await stuckAfterSend(target);
+    if (stuck) { if (isMain) monitorPrinter(); throw new Error(`The printer is ${stuck}. It will print automatically once the printer is fixed.`); }
     const tChecked = Date.now();
     rememberPrinted(job.code);
     // The job is now with Windows. If the printer reports a fault shortly after, tell the shop.
     setTimeout(async () => {
-      const late = await printerProblem(store.get('printerName'));
-      if (late) notify('DocuFast — Check the printer', `${job.filename} was sent, but the printer is ${late}. Please check it.`);
+      const late = isMain ? await printerProblem(target) : await otherPrinterProblem(target);
+      if (late) notify('DocuFast — Check the printer', `${job.filename} was sent, but ${isMain ? 'the printer' : `"${target}"`} is ${late}. Please check it.`);
     }, 20000);
 
     const reported = await postResult(cloudUrl, agentKey, job.code, { success: true });
@@ -1645,9 +1710,8 @@ async function buildPrintSettings({ printerName, copies, colorMode, duplex, exac
   return { settings: parts.join(','), info, notes };
 }
 
-async function printFile(filePath, copies, colorMode, duplex, exact) {
+async function printFile(filePath, copies, colorMode, duplex, exact, printerName = store.get('printerName')) {
   const sumatraPath = resolveSumatraPath();
-  const printerName = store.get('printerName');
 
   let settings = null;
   if (sumatraPath) {

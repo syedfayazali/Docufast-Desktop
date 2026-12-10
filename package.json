@@ -1,6 +1,6 @@
 {
   "name": "docufast-agent",
-  "version": "2.1.15",
+  "version": "2.2.0",
   "description": "DocuFast India \u2014 print shop app for Windows",
   "main": "src/main.js",
   "scripts": {
@@ -62,7 +62,7 @@
       "provider": "github",
       "owner": "syedfayazali",
       "repo": "Docufast-Desktop",
-      "releaseType": "release"
+      "releaseType": "prerelease"
     },
     "directories": {
       "buildResources": "build"

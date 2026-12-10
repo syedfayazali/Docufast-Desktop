@@ -100,6 +100,7 @@
           <span><strong id="failedCount">0</strong> order(s) failed to print. Customers have already paid.</span>
           <button class="btn sm" onclick="switchTab('jobs')">Review &amp; retry</button>
         </div>
+        <div class="banner glossy" id="glossyBanner" style="display:none;"></div>
         <div class="banner err" id="dupBanner" style="display:none;"></div>
 
         <div class="card pc-card" id="pcCard" style="display:none;">
@@ -232,6 +233,28 @@
             <span class="inline-msg" id="testMsg"></span>
           </div>
           <div class="hint">The test page has a near-edge border, corner diagonals and a 1-inch square — it shows scaling or paper-size problems immediately, using your saved settings (save first if you just changed something).</div>
+        </div>
+
+        <!-- PC Pro: a printer for each kind of order -->
+        <div class="card" id="multiCard">
+          <h2>Printers for each kind of order <span class="pro-chip">PC Pro</span></h2>
+          <div class="hint" id="multiIntro">Have more than one printer? Send each kind of order to the right one, for example black &amp; white to a laser printer and passport photos to a photo printer with glossy paper. Leave a kind on “Same as main printer” to use the printer above.</div>
+          <div class="multi-grid">
+            <div class="field">
+              <label for="cfgPrinterBw">Black &amp; white prints</label>
+              <div class="inline"><select id="cfgPrinterBw" onchange="onKindPrinterChange()"></select><button class="btn sm" type="button" onclick="testKind('bw')">Test</button></div>
+            </div>
+            <div class="field">
+              <label for="cfgPrinterColor">Colour prints</label>
+              <div class="inline"><select id="cfgPrinterColor" onchange="onKindPrinterChange()"></select><button class="btn sm" type="button" onclick="testKind('color')">Test</button></div>
+            </div>
+            <div class="field">
+              <label for="cfgPrinterPhoto">Glossy paper, passport photos &amp; photo collages</label>
+              <div class="inline"><select id="cfgPrinterPhoto" onchange="onKindPrinterChange()"></select><button class="btn sm" type="button" onclick="testKind('photo')">Test</button></div>
+              <div class="hint">Keep glossy photo paper in this printer: glossy-paper orders then print here by themselves. If left on “Same as main printer”, photos go to the colour printer and glossy orders wait until you load glossy paper and press Print.</div>
+            </div>
+          </div>
+          <div class="info-box" id="multiLocked" hidden>Your plan prints on one printer, so every order goes to the main printer above. Upgrade to <b>PC Pro</b> (up to 5 printers) to send each kind of order to its own printer.</div>
         </div>
 
 

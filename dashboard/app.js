@@ -113,6 +113,17 @@ function applyStats(stats) {
   $('pauseBtn').style.display = plan ? '' : 'none';
   $('pausedBanner').style.display = stats.paused ? 'flex' : 'none';
 
+  // Glossy-paper orders waiting for the shop to load glossy paper.
+  const gw = stats.glossyWaiting || [];
+  const gb = $('glossyBanner');
+  gb.style.display = gw.length ? 'block' : 'none';
+  const gSig = gw.map(g => g.code).join(',');
+  if (gb.dataset.sig !== gSig) {
+    gb.dataset.sig = gSig;
+    gb.innerHTML = `<div class="gb-head"><strong>Load GLOSSY photo paper</strong><span>${gw.length} paid order${gw.length > 1 ? 's' : ''} for glossy paper. They won't print on normal paper. Load glossy paper, then press Print.</span></div>` +
+      gw.map(g => `<div class="gb-row"><span class="code-cell">${esc(g.code)}</span><span class="filename-cell" title="${esc(g.filename)}">${esc(g.filename)}</span><span>${g.pages || '?'} × ${g.copies}</span><button class="btn sm primary" onclick="glossyPrint('${esc(g.code)}', this)">Glossy loaded — Print</button></div>`).join('');
+  }
+
   const failed = (stats.recentJobs || []).filter(j => j.status === 'failed').length;
   $('failedBanner').style.display = failed ? 'flex' : 'none';
   $('failedCount').textContent = failed;
@@ -186,12 +197,18 @@ function renderJobsTab() {
       <td class="code-cell">${esc(j.code)}</td>
       <td class="filename-cell" title="${esc(j.filename)}">${esc(j.filename)}</td>
       <td>${j.pages || '?'} × ${j.copies}</td>
-      <td>${typeLabel(j)}</td>
+      <td>${typeLabel(j)}${j.printer ? `<div class="printer-line" title="Printer used">on ${esc(j.printer)}</div>` : ''}</td>
       <td class="ts-cell">${j.startedAt ? fmtDatetime(new Date(j.startedAt)) : '—'}</td>
       <td class="ts-cell">${j.printedAt ? fmtDatetime(new Date(j.printedAt)) : '—'}</td>
       <td>${pillHTML(j)}${j.error ? `<div class="err-line" title="${esc(j.error)}">${esc(j.error)}</div>` : ''}</td>
       <td onclick="event.stopPropagation()">${j.status === 'failed' ? `<button class="btn sm" onclick="retryJob('${esc(j.code)}', this)">Retry</button>` : canReprint(j) ? `<button class="btn sm" title="Print this order again (available for 30 minutes after printing)" onclick="retryJob('${esc(j.code)}', this, true)">Reprint</button>` : ''}</td>
     </tr>`).join('') : `<tr><td colspan="8" class="empty-cell">${all.length ? 'No orders match your filter.' : 'No orders yet. They appear here the moment a customer pays.'}</td></tr>`;
+}
+async function glossyPrint(code, btn) {
+  btn.disabled = true; btn.textContent = 'Sending…';
+  const r = await window.docufast.paperReady(code);
+  if (!r.ok) { btn.disabled = false; btn.textContent = 'Glossy loaded — Print'; toast(r.error || 'Could not start printing'); return; }
+  toast(`Printing ${code} on glossy paper`);
 }
 function setJobFilter(v) { jobFilter = v; renderJobsTab(); }
 
@@ -260,7 +277,9 @@ const FIELDS = {
   colorPolicy: ['cfgColorPolicy', 'text'], duplexPolicy: ['cfgDuplexPolicy', 'text'], duplexEdge: ['cfgDuplexEdge', 'text'],
   trayBin: ['cfgTrayBin', 'num'], livePush: ['cfgLivePush', 'bool'], imageEngine: ['cfgImageEngine', 'text'], safePrint: ['cfgSafePrint', 'bool'], autoLaunch: ['cfgAutoLaunch', 'bool'],
   notifications: ['cfgNotifications', 'bool'],
+  printerBw: ['cfgPrinterBw', 'text'], printerColor: ['cfgPrinterColor', 'text'], printerPhoto: ['cfgPrinterPhoto', 'text'],
 };
+const KIND_PRINTERS = ['printerBw', 'printerColor', 'printerPhoto'];
 
 function readForm() {
   const c = {};
@@ -276,7 +295,7 @@ function readForm() {
 async function loadSettings() {
   const c = savedConfig = await window.docufast.getConfig();
   for (const [k, [id, type]] of Object.entries(FIELDS)) {
-    if (k === 'printerName') continue;
+    if (k === 'printerName' || KIND_PRINTERS.includes(k)) continue;
     const el = $(id);
     if (type === 'bool') el.checked = k === 'autoLaunch' || k === 'notifications' ? c[k] !== false : !!c[k];
     else el.value = c[k] ?? '';
@@ -284,6 +303,7 @@ async function loadSettings() {
   $('cfgPollMs').value = Math.round((c.pollMs || 10000) / 1000);
   $('cfgPrintTimeout').value = c.printTimeoutSec || 90;
   $('appVer').textContent = 'DocuFast v' + (c.appVersion || '');
+  KIND_PRINTERS.forEach(k => { delete $(FIELDS[k][0]).dataset.touched; });
   await loadPrinterOptions(c.printerName || '');
   setDirty(false);
   refreshPreview();
@@ -299,6 +319,35 @@ async function loadPrinterOptions(selected) {
   }
   sel.value = selected || '';
   showPrinterInfo();
+  fillKindPrinters(printers);
+}
+
+// PC Pro: one dropdown per kind of order. "" = same as the main printer.
+function fillKindPrinters(printers) {
+  const c = savedConfig || {};
+  const locked = !c.printerRouting;
+  for (const k of KIND_PRINTERS) {
+    const sel = $(FIELDS[k][0]);
+    const cur = sel.dataset.touched ? sel.value : (c[k] || '');
+    sel.innerHTML = '<option value="">Same as main printer</option>' +
+      printers.map(p => `<option value="${esc(p.name)}">${esc(p.name)}</option>`).join('');
+    if (cur && ![...sel.options].some(o => o.value === cur)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(cur)}">${esc(cur)} (not detected right now)</option>`);
+    sel.value = cur;
+    sel.disabled = locked;
+  }
+  $('multiLocked').hidden = !locked;
+  document.querySelectorAll('#multiCard .btn.sm').forEach(b => { b.disabled = locked; });
+}
+function onKindPrinterChange() {
+  if (need('To choose the printer for your shop, start your free trial first. It takes about a minute.')) { loadPrinterOptions(savedConfig.printerName || ''); return; }
+  KIND_PRINTERS.forEach(k => { $(FIELDS[k][0]).dataset.touched = '1'; });
+  markDirty();
+}
+async function testKind(which) {
+  if (dirty) { toast('Save your changes first, then print the test page.'); return; }
+  toast('Sending test page…');
+  const r = await window.docufast.testPrint(which);
+  toast(r.ok ? 'Test page sent' : (r.error || 'Test print failed'));
 }
 
 async function showPrinterInfo() {
@@ -343,6 +392,7 @@ async function saveSettings() {
   if (!c.agentKey) { alert('Your shop is not set up yet.'); return; }
   await window.docufast.saveConfig(c);
   savedConfig = await window.docufast.getConfig();
+  KIND_PRINTERS.forEach(k => { delete $(FIELDS[k][0]).dataset.touched; });
   setDirty(false);
   toast('Settings saved'); $('dirtyMsg').textContent = '✓ Saved — printing restarted';
   setTimeout(() => { if (!dirty) $('dirtyMsg').textContent = 'All changes saved'; }, 3000);
