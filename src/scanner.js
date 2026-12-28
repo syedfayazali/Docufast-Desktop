@@ -32,7 +32,11 @@ try {
   $dm = New-Object -ComObject WIA.DeviceManager
   $list = @()
   foreach ($d in $dm.DeviceInfos) {
-    if ($d.Type -eq 1) { $list += @{ id = [string]$d.DeviceID; name = [string]$d.Properties.Item('Name').Value } }
+    if ($d.Type -eq 1) {
+      $feeder = $false
+      try { $dev = $d.Connect(); foreach ($p in $dev.Properties) { if ($p.PropertyID -eq 3086) { $feeder = (([int]$p.Value) -band 1) -ne 0 } } } catch {}
+      $list += @{ id = [string]$d.DeviceID; name = [string]$d.Properties.Item('Name').Value; feeder = $feeder }
+    }
   }
   if ($list.Count -eq 0) { Write-Output (@{ ok = $false; error = 'NONE' } | ConvertTo-Json -Compress); exit }
   Write-Output (@{ ok = $true; scanners = @($list) } | ConvertTo-Json -Compress -Depth 4)
@@ -44,7 +48,7 @@ async function findScanners() {
   const a = answer(await run(FIND, {}, 30000), 'Could not ask Windows for scanners');
   if (!a.ok) return { ok: false, error: a.error === 'NONE' ? 'No scanner found. Install the printer maker\'s scanner driver (for HP: HP Smart or the full HP driver), check it is on, then try again.' : a.error };
   const list = Array.isArray(a.scanners) ? a.scanners : [a.scanners];
-  return { ok: true, scanners: list, name: list[0].name, id: list[0].id };
+  return { ok: true, scanners: list, name: list[0].name, id: list[0].id, feeder: list[0].feeder === true };
 }
 
 // One page from the glass. DF_ID: scanner (empty = first), DF_COLOR 1/0, DF_DPI, DF_OUT: file to write.
@@ -58,7 +62,9 @@ try {
   foreach ($d in $dm.DeviceInfos) { if ($d.Type -eq 1 -and ($env:DF_ID -eq '' -or $d.DeviceID -eq $env:DF_ID)) { $info = $d; break } }
   if ($info -eq $null) { Write-Output (@{ ok = $false; error = 'The scanner is not connected.' } | ConvertTo-Json -Compress); exit }
   $dev = $info.Connect()
-  SetP $dev.Properties 3088 2                          # WIA_DPS_DOCUMENT_HANDLING_SELECT: 2 = flatbed (glass), 1 = feeder
+  $feeder = $env:DF_SOURCE -eq 'feeder'
+  SetP $dev.Properties 3088 ($(if ($feeder) { 1 } else { 2 }))   # WIA_DPS_DOCUMENT_HANDLING_SELECT: 1 = feeder, 2 = flatbed (glass)
+  if ($feeder) { SetP $dev.Properties 3096 1 }                    # WIA_DPS_PAGES: one page per transfer
   $item = $dev.Items.Item(1)
   $dpi = [int]$env:DF_DPI
   SetP $item.Properties 6146 ($(if ($env:DF_COLOR -eq '1') { 1 } else { 2 }))   # intent: colour / greyscale
@@ -68,7 +74,6 @@ try {
   $w = [int]([Math]::Min(8268, $(if ($bedW) { $bedW } else { 8268 })) * $dpi / 1000)
   $h = [int]([Math]::Min(11693, $(if ($bedH) { $bedH } else { 11693 })) * $dpi / 1000)
   SetP $item.Properties 6151 $w; SetP $item.Properties 6152 $h                   # A4 or the glass, if smaller
-  $img = $item.Transfer('${JPEG_ID}')
   $ip = New-Object -ComObject WIA.ImageProcess
   $ip.Filters.Add($ip.FilterInfos.Item('Scale').FilterID)
   $ip.Filters.Item(1).Properties.Item('MaximumWidth').Value = 2480
@@ -76,18 +81,30 @@ try {
   $ip.Filters.Item(1).Properties.Item('PreserveAspectRatio').Value = $true
   $ip.Filters.Add($ip.FilterInfos.Item('Convert').FilterID)
   $ip.Filters.Item(2).Properties.Item('FormatID').Value = '${JPEG_ID}'
-  foreach ($q in 85, 72, 60, 48) {
-    $ip.Filters.Item(2).Properties.Item('Quality').Value = $q
-    $out = $ip.Apply($img)
-    if (Test-Path $env:DF_OUT) { Remove-Item $env:DF_OUT }
-    $out.SaveFile($env:DF_OUT)
-    if ((Get-Item $env:DF_OUT).Length -le 3500000) { break }
+  $n = 0
+  while ($true) {
+    try { $img = $item.Transfer('${JPEG_ID}') }
+    catch {
+      # The feeder is empty after the last page: stop (an empty tray before any page is an error).
+      if ($feeder -and $n -gt 0 -and $_.Exception.Message -match '0x80210003|paper|empty') { break }
+      throw
+    }
+    $n++
+    $outFile = $env:DF_OUT + '-' + $n + '.jpg'
+    foreach ($q in 85, 72, 60, 48) {
+      $ip.Filters.Item(2).Properties.Item('Quality').Value = $q
+      $out = $ip.Apply($img)
+      if (Test-Path $outFile) { Remove-Item $outFile }
+      $out.SaveFile($outFile)
+      if ((Get-Item $outFile).Length -le 3500000) { break }
+    }
+    if (-not $feeder -or $n -ge 50) { break }
   }
-  Write-Output (@{ ok = $true; name = [string]$info.Properties.Item('Name').Value } | ConvertTo-Json -Compress)
+  Write-Output (@{ ok = $true; pages = $n; name = [string]$info.Properties.Item('Name').Value } | ConvertTo-Json -Compress)
 } catch {
   $m = $_.Exception.Message
   if ($m -match '0x80210006|busy') { $m = 'The scanner is busy. Wait a moment and try again.' }
-  elseif ($m -match '0x80210003|paper|no document') { $m = 'No page found. Put the page face down on the glass and close the lid.' }
+  elseif ($m -match '0x80210003|paper|no document') { $m = $(if ($env:DF_SOURCE -eq 'feeder') { 'No pages in the feeder. Put the pages in the document feeder, face up.' } else { 'No page found. Put the page face down on the glass and close the lid.' }) }
   elseif ($m -match '0x80210005|offline|0x80210015') { $m = 'The scanner is off or not connected.' }
   Write-Output (@{ ok = $false; error = $m } | ConvertTo-Json -Compress)
 }
@@ -96,16 +113,23 @@ try {
 async function scanPage(opts = {}, scannerId = '') {
   if (process.platform !== 'win32') return { ok: false, error: 'Scanning works on Windows.' };
   const dpi = [150, 200, 300].includes(Number(opts.dpi)) ? Number(opts.dpi) : 300;
-  const out = path.join(os.tmpdir(), `docufast-scan-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`);
+  const base = path.join(os.tmpdir(), `docufast-scan-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+  const feeder = opts.source === 'feeder';
   try {
-    const a = answer(await run(SCAN, { DF_ID: String(scannerId || ''), DF_COLOR: opts.color === false ? '0' : '1', DF_DPI: String(dpi), DF_OUT: out }, 120000), 'The scan did not work');
+    const a = answer(await run(SCAN, { DF_ID: String(scannerId || ''), DF_COLOR: opts.color === false ? '0' : '1', DF_DPI: String(dpi), DF_OUT: base, DF_SOURCE: feeder ? 'feeder' : 'glass' }, feeder ? 600000 : 120000), 'The scan did not work');
     if (!a.ok) return a;
-    const buf = fs.readFileSync(out);
-    if (!(buf[0] === 0xff && buf[1] === 0xd8)) return { ok: false, error: 'The scanner did not send a photo (JPEG).' };
-    return { ok: true, name: a.name, jpeg: buf.toString('base64') };
+    const jpegs = [];
+    for (let i = 1; i <= Math.min(50, Number(a.pages) || 1); i++) {
+      const f = `${base}-${i}.jpg`;
+      const buf = fs.readFileSync(f);
+      if (!(buf[0] === 0xff && buf[1] === 0xd8)) return { ok: false, error: 'The scanner did not send a photo (JPEG).' };
+      jpegs.push(buf.toString('base64'));
+    }
+    if (!jpegs.length) return { ok: false, error: 'The scanner sent no page.' };
+    return { ok: true, name: a.name, jpeg: jpegs[0], jpegs };
   } catch (e) {
     return { ok: false, error: e.message || 'The scan did not work.' };
-  } finally { try { fs.unlinkSync(out); } catch { /* not made */ } }
+  } finally { for (let i = 1; i <= 50; i++) { try { fs.unlinkSync(`${base}-${i}.jpg`); } catch { /* not made */ } } }
 }
 
 module.exports = { findScanners, scanPage, _test: { FIND, SCAN, answer } };

@@ -775,12 +775,49 @@ ipcMain.handle('set-paused', (_, paused) => {
   if (!paused) pollOnce();
   return { ok: true };
 });
-// Scanning for customers (asked by the shop portal shown in the Shop tab). The scanner that worked is remembered.
+// Scanning for customers: asked by the shop portal in the Shop tab, or by DF Shop on a phone (through the
+// server, see handleScanRequest). The scanner that worked is remembered.
 const scanner = require('./scanner');
+// The scanner this PC has, told to the server with the heartbeat so phones can use it. Looked up every 10 min.
+let scanInfo = null, scanInfoAt = 0;
+async function scannerInfo() {
+  if (process.platform !== 'win32') return null;
+  if (Date.now() - scanInfoAt < 10 * 60 * 1000) return scanInfo;
+  scanInfoAt = Date.now();
+  try {
+    const r = await scanner.findScanners();
+    scanInfo = r.ok ? { name: r.name, feeder: !!r.feeder } : null;
+    if (r.ok && !store.get('scannerId')) store.set('scannerId', r.id);
+  } catch { scanInfo = null; }
+  return scanInfo;
+}
+// A phone asked this PC to scan (glass: one page, feeder: the whole tray). Pages go straight into the
+// customer's scan; then the phone is told it is done (or why not). One at a time.
+let scanBusy = false;
+async function handleScanRequest(r) {
+  if (scanBusy || !r || !/^S[A-Z0-9]{5}$/.test(String(r.code || '')) || !/^[a-f0-9]{12}$/.test(String(r.id || ''))) return;
+  scanBusy = true;
+  const fetch = (await getFetch());
+  const headers = { 'x-agent-key': store.get('agentKey'), 'x-machine-id': machineId };
+  const done = (ok, error) => fetch(`${CLOUD_URL}/api/admin/scans/${r.code}`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'pc-done', id: r.id, ok, error }), timeout: 20000 }).catch(() => {});
+  try {
+    logPrint(`Scan ${r.code}: scanning from the ${r.source === 'feeder' ? 'document feeder' : 'glass'} for a phone`);
+    const res = await scanner.scanPage({ source: r.source, color: r.color !== false, dpi: r.dpi }, store.get('scannerId') || '');
+    if (!res.ok) { logPrint(`Scan ${r.code}: ${res.error}`); await done(false, res.error); return; }
+    for (const b64 of res.jpegs || [res.jpeg]) {
+      const up = await fetch(`${CLOUD_URL}/api/admin/scans/${r.code}/pages`, { method: 'POST', headers: { ...headers, 'Content-Type': 'image/jpeg' }, body: Buffer.from(b64, 'base64'), timeout: 60000 });
+      if (!up.ok) { const d = await up.json().catch(() => ({})); await done(false, d.error || 'Could not send a page.'); return; }
+    }
+    logPrint(`Scan ${r.code}: ${(res.jpegs || [1]).length} page(s) sent to the customer`);
+    await done(true);
+  } catch (e) { await done(false, e.message || 'The scan did not work.'); }
+  finally { scanBusy = false; }
+}
 ipcMain.handle('scan-find', async () => {
   const r = await scanner.findScanners();
-  if (r.ok) store.set('scannerId', r.id);
-  return r.ok ? { ok: true, name: r.name } : r;
+  if (r.ok) { store.set('scannerId', r.id); scanInfo = { name: r.name, feeder: !!r.feeder }; scanInfoAt = Date.now(); }
+  return r.ok ? { ok: true, name: r.name, feeder: !!r.feeder } : r;
 });
 ipcMain.handle('scan-page', async (_, opts) => {
   let r = await scanner.scanPage(opts || {}, store.get('scannerId') || '');
@@ -1049,7 +1086,7 @@ async function printerCaps() {
     const dup = infos.map(i => (i && i.known ? i.duplex : null));
     const duplex = dup.some(v => v === false) ? false : dup.every(v => v === true) ? true : null;
     // glossy: a photo printer is set up for glossy-paper orders (PC Pro), so they print without waiting.
-    return { color: color === true || color === false ? color : null, duplex, glossy: !!(printerRouting && store.get('printerPhoto')) };
+    return { color: color === true || color === false ? color : null, duplex, glossy: !!(printerRouting && store.get('printerPhoto')), scanner: await scannerInfo() };
   } catch { return null; }
 }
 
@@ -1190,6 +1227,7 @@ async function pollOnce() {
 
     const data = await res.json();
     stats.connected = true;
+    if (data.scanRequest) handleScanRequest(data.scanRequest);   // not awaited: printing goes on meanwhile
     if (typeof data.printerRouting === 'boolean' && data.printerRouting !== printerRouting) { printerRouting = data.printerRouting; stats.printerRouting = printerRouting; heartbeat(); }
     // Paid glossy-paper orders waiting until the shop loads glossy paper (no photo printer set up).
     stats.glossyWaiting = Array.isArray(data.glossyWaiting) ? data.glossyWaiting.slice(0, 20) : [];
