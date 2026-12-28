@@ -106,6 +106,15 @@ function applyStats(stats) {
   $('srvBtn').style.display = (plan && !stats.connected && !stats.duplicateKey) ? '' : 'none';
   $('liveBtn').style.display = (plan && stats.push === 'down') ? '' : 'none';
   $('printerBtn').style.display = (plan && (prBad || pr.state === 'unknown')) ? '' : 'none';
+  // Shop timing from DF Shop: open, paused (Resume here too), on a break or closed.
+  const ss = plan ? stats.shopState : null;
+  $('shopPill').style.display = ss && ss.state !== 'open' ? '' : 'none';
+  if (ss) {
+    const paused = ss.state === 'busy';
+    $('shopDot').className = 'status-dot ' + (ss.state === 'open' ? 'connected' : 'paused');
+    $('shopLabel').textContent = paused ? 'New orders paused · ' + ss.label.replace(/^Busy · /, '') : ss.label || 'Closed';
+    $('shopBtn').style.display = paused ? '' : 'none';
+  }
   $('printerPill').title = (pr.detail || 'Printer status from Windows') + (pr.queued ? ` (${pr.queued} in Windows queue)` : '');
 
   $('kpiJobsToday').textContent = stats.jobsToday;
@@ -658,3 +667,12 @@ async function loadPcChecks(manual) {
 $('pcRecheck').onclick = () => loadPcChecks(true);
 setTimeout(loadPcChecks, 2500);
 setInterval(() => { if (!document.hidden) loadPcChecks(); }, 60000);
+
+// Resume new orders after a pause set in DF Shop.
+async function resumeShop(e) {
+  if (e) e.stopPropagation();
+  const b = $('shopBtn'); b.disabled = true; b.textContent = 'Resuming…';
+  const r = await window.docufast.shopResume().catch(() => ({ ok: false, error: 'Could not resume.' }));
+  b.disabled = false; b.textContent = 'Resume';
+  if (!r.ok && typeof toast === 'function') toast(r.error);
+}

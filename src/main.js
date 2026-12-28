@@ -819,6 +819,20 @@ ipcMain.handle('scan-find', async () => {
   if (r.ok) { store.set('scannerId', r.id); scanInfo = { name: r.name, feeder: !!r.feeder }; scanInfoAt = Date.now(); }
   return r.ok ? { ok: true, name: r.name, feeder: !!r.feeder } : r;
 });
+// Resume new orders after a pause set in DF Shop (same as tapping Resume there).
+ipcMain.handle('shop-resume', async () => {
+  try {
+    const fetch = await getFetch();
+    const r = await fetch(`${CLOUD_URL}/api/admin/settings`, { method: 'PATCH', timeout: 15000,
+      headers: { 'Content-Type': 'application/json', 'x-agent-key': store.get('agentKey'), 'x-machine-id': machineId }, body: JSON.stringify({ pause: 0 }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) return { ok: false, error: d.error || 'Could not resume. Please try again.' };
+    stats.shopState = d.status ? { state: d.status.state, label: d.status.label, pausedUntil: d.status.pausedUntil } : null;
+    broadcastStats();
+    return { ok: true };
+  } catch (e) { return { ok: false, error: 'No internet. Please try again.' }; }
+});
+
 ipcMain.handle('scan-page', async (_, opts) => {
   let r = await scanner.scanPage(opts || {}, store.get('scannerId') || '');
   if (!r.ok && /not connected/i.test(r.error || '') && store.get('scannerId')) { store.delete('scannerId'); r = await scanner.scanPage(opts || {}, ''); }
@@ -1228,6 +1242,8 @@ async function pollOnce() {
     const data = await res.json();
     stats.connected = true;
     if (data.scanRequest) handleScanRequest(data.scanRequest);   // not awaited: printing goes on meanwhile
+    // Shop timing from DF Shop: open, paused (new orders wait), on a break or closed. Shown on the dashboard.
+    if (data.shopState !== undefined) stats.shopState = data.shopState || null;
     if (typeof data.printerRouting === 'boolean' && data.printerRouting !== printerRouting) { printerRouting = data.printerRouting; stats.printerRouting = printerRouting; heartbeat(); }
     // Paid glossy-paper orders waiting until the shop loads glossy paper (no photo printer set up).
     stats.glossyWaiting = Array.isArray(data.glossyWaiting) ? data.glossyWaiting.slice(0, 20) : [];
