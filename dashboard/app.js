@@ -27,6 +27,18 @@ async function init() {
   $('needNo').onclick = () => { $('needModal').style.display = 'none'; };
   $('subTabs').onclick = e => { const b = e.target.closest('button'); if (b) showSub(b.dataset.sub); };
   $('shopFrame').addEventListener('load', () => $('shopLoad').classList.add('hide'));
+  // The shop portal (Shop tab) asks this PC to scan a page for a customer. Only that frame, only from our site.
+  window.addEventListener('message', async (e) => {
+    const f = $('shopFrame'), d = e.data || {};
+    if (!f || e.source !== f.contentWindow || d.source !== 'docufast-portal' || !/^[a-z0-9]{1,16}$/i.test(String(d.id || ''))) return;
+    let origin = ''; try { origin = new URL(savedConfig.cloudUrl).origin; } catch { return; }
+    if (e.origin !== origin) return;
+    let res;
+    if (d.type === 'scan-find') res = await window.docufast.scanFind();
+    else if (d.type === 'scan-page') res = await window.docufast.scanPage(d.opts || {});
+    else return;
+    f.contentWindow.postMessage({ source: 'docufast-pc', id: d.id, res }, origin);
+  });
   document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeDrawer(); $('needModal').style.display = 'none'; } });
   plansInfo = await window.docufast.getPlans();
   applyStats(await window.docufast.getStats());

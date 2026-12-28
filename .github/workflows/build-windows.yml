@@ -47,6 +47,18 @@ jobs:
           Copy-Item $exe.FullName assets/sumatra/SumatraPDF.exe -Force
           Write-Host ("Bundled " + $exe.Name + " sha256 " + (Get-FileHash assets/sumatra/SumatraPDF.exe -Algorithm SHA256).Hash)
 
+      # The scanner scripts run in Windows PowerShell on shop PCs: refuse to build if they don't parse.
+      - name: Check the scanner scripts (PowerShell syntax)
+        shell: pwsh
+        run: |
+          node -e "const t=require('./src/scanner.js')._test; const fs=require('fs'); fs.writeFileSync('find.ps1', t.FIND); fs.writeFileSync('scan.ps1', t.SCAN)"
+          foreach ($f in 'find.ps1', 'scan.ps1') {
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$null, [ref]$errs)
+            if ($errs.Count) { $errs | ForEach-Object { Write-Error ($f + ': ' + $_.Message) }; exit 1 }
+          }
+          Write-Host 'Scanner scripts OK'
+
       - name: Build and publish installer
         run: npx electron-builder --win nsis --x64 --publish always
         env:

@@ -26,6 +26,8 @@ contextBridge.exposeInMainWorld('docufast', {
   testPrint: (which) => ipcRenderer.invoke('test-print', which),
   systemChecks: () => ipcRenderer.invoke('system-checks'),
   installPdfEngine: () => ipcRenderer.invoke('install-pdf-engine'),
+  scanFind: () => ipcRenderer.invoke('scan-find'),
+  scanPage: (opts) => ipcRenderer.invoke('scan-page', { color: !!(opts && opts.color !== false), dpi: Number(opts && opts.dpi) || 300 }),
 
   // Account (email sign-in, registration, subscription)
   requestCode: (email) => ipcRenderer.invoke('acct-request-code', email),

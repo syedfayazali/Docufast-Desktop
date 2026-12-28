@@ -775,6 +775,19 @@ ipcMain.handle('set-paused', (_, paused) => {
   if (!paused) pollOnce();
   return { ok: true };
 });
+// Scanning for customers (asked by the shop portal shown in the Shop tab). The scanner that worked is remembered.
+const scanner = require('./scanner');
+ipcMain.handle('scan-find', async () => {
+  const r = await scanner.findScanners();
+  if (r.ok) store.set('scannerId', r.id);
+  return r.ok ? { ok: true, name: r.name } : r;
+});
+ipcMain.handle('scan-page', async (_, opts) => {
+  let r = await scanner.scanPage(opts || {}, store.get('scannerId') || '');
+  if (!r.ok && /not connected/i.test(r.error || '') && store.get('scannerId')) { store.delete('scannerId'); r = await scanner.scanPage(opts || {}, ''); }
+  return r;
+});
+
 ipcMain.handle('test-print', async (_, which) => {
   // which: undefined = main printer, or 'bw' | 'color' | 'photo' (PC Pro printers)
   const key = { bw: 'printerBw', color: 'printerColor', photo: 'printerPhoto' }[which];
