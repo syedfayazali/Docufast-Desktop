@@ -574,7 +574,7 @@ function paintPlanCards() {
 function renderAccount() {
   const acc = currentStats.account, sh = acc && acc.shop;
   const row = (k, v) => `<dt>${k}</dt><dd>${v == null || v === '' ? '—' : esc(v)}</dd>`;
-  $('acctDl').innerHTML = row('Email', acc ? acc.email : 'Not signed in') + row('Name', acc && acc.name) + row('Shop', sh ? sh.name : 'Not created yet') + row('Shop code', sh && sh.slug) + row('Customer link', custUrl()) + row('Computers allowed', sh ? sh.maxPrinters : '');
+  $('acctDl').innerHTML = row('Email', acc ? acc.email : 'Not signed in') + row('Name', acc && acc.name) + row('Shop', sh ? sh.name : 'Not created yet') + row('Shop code', sh && sh.slug) + row('Customer link', custUrl()) + row('Printers allowed', sh ? sh.maxPrinters : '');
   $('acctSignBtn').textContent = acc ? 'Sign out' : 'Sign in / start free trial';
   paintPlanCards();
   $('pcDl').innerHTML = row('Computer name', savedConfig.computerName || '') + row('App version', savedConfig.appVersion) + row('Server', savedConfig.cloudUrl) + row('Starts with Windows', savedConfig.autoLaunch === false ? 'No' : 'Yes');
