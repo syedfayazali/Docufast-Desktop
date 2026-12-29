@@ -1,6 +1,6 @@
 {
   "name": "docufast-agent",
-  "version": "2.3.5",
+  "version": "2.4.0",
   "description": "DocuFast India \u2014 print shop app for Windows",
   "main": "src/main.js",
   "scripts": {

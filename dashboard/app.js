@@ -145,6 +145,29 @@ function applyStats(stats) {
       gw.map(g => `<div class="gb-row"><span class="code-cell">${esc(g.code)}</span><span class="filename-cell" title="${esc(g.filename)}">${esc(g.filename)}</span><span>${g.pages || '?'} × ${g.copies}</span><button class="btn sm primary" onclick="glossyPrint('${esc(g.code)}', this)">Glossy loaded — Print</button></div>`).join('');
   }
 
+  // Bond, Legal and A3 paper orders waiting for the shop to load that paper (server 2026-12-29+).
+  const PAPER = { bond: 'BOND paper', legal: 'LEGAL size paper', a3: 'A3 paper' };
+  const pw = stats.paperWaiting || [];
+  const pb = $('paperBanner');
+  pb.style.display = pw.length ? 'block' : 'none';
+  const pSig = pw.map(g => g.code).join(',');
+  if (pb.dataset.sig !== pSig) {
+    pb.dataset.sig = pSig;
+    pb.innerHTML = `<div class="gb-head"><strong>Load special paper</strong><span>${pw.length} paid order${pw.length > 1 ? 's' : ''} for bond, Legal or A3 paper. Load the paper shown, then press Paper loaded.</span></div>` +
+      pw.map(g => `<div class="gb-row"><span class="code-cell">${esc(g.code)}</span><span class="filename-cell" title="${esc(g.filename)}">${esc(g.filename)}</span><span>${esc(PAPER[g.paper] || 'Special paper')}</span><button class="btn sm primary" onclick="paperPrint('${esc(g.code)}', this)">Paper loaded — Print</button></div>`).join('');
+  }
+
+  // Both sides by hand: back sides wait until the fronts have printed and staff turn the stack.
+  const tw = stats.turnWaiting || [];
+  const tb = $('turnBanner');
+  tb.style.display = tw.length ? 'block' : 'none';
+  const tSig = tw.map(g => g.code + (g.frontPrinted ? '+' : '')).join(',');
+  if (tb.dataset.sig !== tSig) {
+    tb.dataset.sig = tSig;
+    tb.innerHTML = `<div class="gb-head"><strong>Both sides by hand</strong><span>When the front sides are out, put the sheets back in the tray to print on the blank side, then press Print back sides.</span></div>` +
+      tw.map(g => `<div class="gb-row"><span class="code-cell">${esc(g.code)}</span><span class="filename-cell" title="${esc(g.filename)}">${esc(g.filename)}</span><span>${g.frontPrinted ? 'Fronts printed' : 'Fronts printing'}</span><button class="btn sm primary" ${g.frontPrinted ? '' : 'disabled'} onclick="turnedPrint('${esc(g.code)}', this)">Print back sides</button></div>`).join('');
+  }
+
   // Printed orders to bind or laminate: tap Ready when done (the customer is told straight away).
   const tf = stats.toFinish || [];
   const fb = $('finishBanner');
@@ -242,6 +265,18 @@ async function glossyPrint(code, btn) {
   const r = await window.docufast.paperReady(code);
   if (!r.ok) { btn.disabled = false; btn.textContent = 'Glossy loaded — Print'; toast(r.error || 'Could not start printing'); return; }
   toast(`Printing ${code} on glossy paper`);
+}
+async function paperPrint(code, btn) {
+  btn.disabled = true; btn.textContent = 'Sending…';
+  const r = await window.docufast.paperReady(code);
+  if (!r.ok) { btn.disabled = false; btn.textContent = 'Paper loaded — Print'; toast(r.error || 'Could not start printing'); return; }
+  toast(`Printing ${code}`);
+}
+async function turnedPrint(code, btn) {
+  btn.disabled = true; btn.textContent = 'Sending…';
+  const r = await window.docufast.turned(code);
+  if (!r.ok) { btn.disabled = false; btn.textContent = 'Print back sides'; toast(r.error || 'Could not start printing'); return; }
+  toast(`Printing the back sides of ${code}`);
 }
 async function finishJob(code, btn) {
   btn.disabled = true; btn.textContent = 'Saving…';

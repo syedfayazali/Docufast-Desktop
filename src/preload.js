@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('docufast', {
   getAssetUrl: (name) => ipcRenderer.invoke('get-asset-url', name),
   retryJob: (code, reprint) => ipcRenderer.invoke('retry-job', code, !!reprint),
   paperReady: (code) => ipcRenderer.invoke('paper-ready', code),
+  turned: (code) => ipcRenderer.invoke('turned', code),
   jobFinished: (code) => ipcRenderer.invoke('job-finished', code),
   openUrl: (url) => ipcRenderer.invoke('open-url', url),
   getPrinterInfo: (name) => ipcRenderer.invoke('get-printer-info', name),

@@ -634,6 +634,19 @@ ipcMain.handle('get-asset-url', (_, name) => {
 // Retry a failed job — same endpoint the web admin dashboard uses.
 // Must run here (main process), not the renderer, for the same CORS reason
 // as verify-key above.
+const PAPER_NAME = { bond: 'BOND', legal: 'LEGAL size', a3: 'A3' };
+// Both sides by hand: the fronts are out and the stack is back in the tray. Print the back sides now.
+ipcMain.handle('turned', async (_, code) => {
+  try {
+    const fetch = (await getFetch());
+    const res = await fetch(`${CLOUD_URL}/api/admin/jobs/${encodeURIComponent(String(code))}/turned`, { method: 'POST', headers: { 'x-agent-key': store.get('agentKey') } });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) return { ok: false, error: d.error || 'Could not start printing' };
+    logPrint(`TURNED ${code}: sheets turned, back sides printing`);
+    pollOnce();
+    return { ok: true };
+  } catch (e) { return { ok: false, error: `Could not reach the server — ${e.message}` }; }
+});
 // The shop loaded glossy photo paper: let this glossy order print now.
 const glossyNotified = new Set();
 ipcMain.handle('paper-ready', async (_, code) => {
@@ -641,7 +654,7 @@ ipcMain.handle('paper-ready', async (_, code) => {
     const fetch = (await getFetch());
     const res = await fetch(`${CLOUD_URL}/api/admin/jobs/${encodeURIComponent(String(code))}/paper-ready`, { method: 'POST', headers: { 'x-agent-key': store.get('agentKey') } });
     if (!res.ok) { const d = await res.json().catch(() => ({})); return { ok: false, error: d?.error || `Could not start printing (${res.status})` }; }
-    logPrint(`GLOSSY ${code}: shop loaded glossy paper, printing now`);
+    logPrint(`PAPER ${code}: shop loaded the order's paper, printing now`);
     pollOnce();
     return { ok: true };
   } catch (e) { return { ok: false, error: `Could not reach the server — ${e.message}` }; }
@@ -1112,8 +1125,16 @@ async function printerCaps() {
     const color = colorInfo && colorInfo.known ? colorInfo.color : null;
     const dup = infos.map(i => (i && i.known ? i.duplex : null));
     const duplex = dup.some(v => v === false) ? false : dup.every(v => v === true) ? true : null;
+    // papers: Legal and A3 when the printer that gets B&W orders lists them (Windows paper names), so the
+    // shop can offer those sizes (server 2026-12-29+, print additions build 2).
+    const main = infos[names.indexOf(printerFor({ kind: 'bw' }))];
+    const papers = [];
+    if (main && main.known && Array.isArray(main.papers)) {
+      if (main.papers.some(n => /^legal\b/i.test(String(n).trim()))) papers.push('legal');
+      if (main.papers.some(n => /^a3\b/i.test(String(n).trim()))) papers.push('a3');
+    }
     // glossy: a photo printer is set up for glossy-paper orders (PC Pro), so they print without waiting.
-    return { color: color === true || color === false ? color : null, duplex, glossy: !!(printerRouting && store.get('printerPhoto')), scanner: await scannerInfo() };
+    return { color: color === true || color === false ? color : null, duplex, glossy: !!(printerRouting && store.get('printerPhoto')), papers, scanner: await scannerInfo() };
   } catch { return null; }
 }
 
@@ -1262,6 +1283,16 @@ async function pollOnce() {
     stats.glossyWaiting = Array.isArray(data.glossyWaiting) ? data.glossyWaiting.slice(0, 20) : [];
     // Printed orders to bind or laminate (server 2026-12-29+). Shown on Home with a Ready button.
     stats.toFinish = Array.isArray(data.toFinish) ? data.toFinish.slice(0, 20) : [];
+    // Print additions build 2: orders waiting for bond / Legal / A3 paper, and back sides waiting for staff to
+    // turn the printed fronts (both sides by hand). Shown on Home with a button each.
+    stats.paperWaiting = Array.isArray(data.paperWaiting) ? data.paperWaiting.slice(0, 20) : [];
+    stats.turnWaiting = Array.isArray(data.turnWaiting) ? data.turnWaiting.slice(0, 20) : [];
+    for (const g of stats.paperWaiting) {
+      if (!glossyNotified.has(g.code)) { glossyNotified.add(g.code); notify(`DocuFast — Load ${PAPER_NAME[g.paper] || 'special'} paper`, `Order ${g.code} (${g.filename}) is paid for ${PAPER_NAME[g.paper] || 'special'} paper. Load it, then press Paper loaded in DocuFast.`); }
+    }
+    for (const t of stats.turnWaiting) {
+      if (t.frontPrinted && !glossyNotified.has('turn:' + t.code)) { glossyNotified.add('turn:' + t.code); notify('DocuFast — Turn the sheets', `The front sides of ${t.filename} have printed. Put the sheets back in the tray to print on the blank side, then press Print back sides in DocuFast.`); }
+    }
     for (const g of stats.glossyWaiting) {
       if (!glossyNotified.has(g.code)) { glossyNotified.add(g.code); notify('DocuFast — Load GLOSSY photo paper', `Order ${g.code} (${g.filename}) is paid for glossy photo paper. Load glossy paper, then press Print in DocuFast.`); }
     }
@@ -1594,7 +1625,7 @@ async function handleJobInner(job, cloudUrl, agentKey) {
     if (isImageExt(ext) && store.get('imageEngine') !== 'sumatra' && !/^\.tiff?$/i.test(ext)) {
       await printImageWindows(printablePath, job.copies, job.colorMode, job.duplex, target);
     } else {
-      await printFile(printablePath, job.copies, job.colorMode, job.duplex, job.exactSize, target);
+      await printFile(printablePath, job.copies, job.colorMode, job.duplex, job.exactSize, target, job.paper);
     }
     const tSent = Date.now();
     const stuck = await stuckAfterSend(target);
@@ -1745,7 +1776,7 @@ function queryPrinterInfo(printerName) {
 //  - Paper size is only forced when the shop picked one; 'auto' leaves the
 //    printer's own default alone.
 //  - Safe mode sends nothing but copies + scaling.
-async function buildPrintSettings({ printerName, copies, colorMode, duplex, exact }) {
+async function buildPrintSettings({ printerName, copies, colorMode, duplex, exact, orderPaper }) {
   const info = await queryPrinterInfo(printerName);
   const parts = [`${Math.max(1, parseInt(copies, 10) || 1)}x`];
   const notes = [];
@@ -1778,7 +1809,9 @@ async function buildPrintSettings({ printerName, copies, colorMode, duplex, exac
     else parts.push(store.get('duplexEdge') === 'short' ? 'duplexshort' : 'duplexlong');
   }
 
-  const paper = store.get('paperSize');
+  // A Legal or A3 order prints on that paper, whatever the shop's usual paper size setting is.
+  const paper = orderPaper === 'legal' ? 'legal' : orderPaper === 'a3' ? 'A3' : store.get('paperSize');
+  if (orderPaper === 'legal' || orderPaper === 'a3') notes.push(`order paper: ${paper}`);
   if (paper && paper !== 'auto') {
     const listed = info.papers.length === 0 ||
       info.papers.some(n => n.toUpperCase().startsWith(paper.toUpperCase()));
@@ -1792,12 +1825,12 @@ async function buildPrintSettings({ printerName, copies, colorMode, duplex, exac
   return { settings: parts.join(','), info, notes };
 }
 
-async function printFile(filePath, copies, colorMode, duplex, exact, printerName = store.get('printerName')) {
+async function printFile(filePath, copies, colorMode, duplex, exact, printerName = store.get('printerName'), orderPaper = null) {
   const sumatraPath = resolveSumatraPath();
 
   let settings = null;
   if (sumatraPath) {
-    const built = await buildPrintSettings({ printerName, copies, colorMode, duplex, exact });
+    const built = await buildPrintSettings({ printerName, copies, colorMode, duplex, exact, orderPaper });
     settings = built.settings;
     logPrint(
       `PRINT ${path.basename(filePath)} | printer="${printerName || '(Windows default)'}"` +
