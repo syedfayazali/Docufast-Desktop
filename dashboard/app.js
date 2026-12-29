@@ -145,6 +145,18 @@ function applyStats(stats) {
       gw.map(g => `<div class="gb-row"><span class="code-cell">${esc(g.code)}</span><span class="filename-cell" title="${esc(g.filename)}">${esc(g.filename)}</span><span>${g.pages || '?'} × ${g.copies}</span><button class="btn sm primary" onclick="glossyPrint('${esc(g.code)}', this)">Glossy loaded — Print</button></div>`).join('');
   }
 
+  // Printed orders to bind or laminate: tap Ready when done (the customer is told straight away).
+  const tf = stats.toFinish || [];
+  const fb = $('finishBanner');
+  fb.style.display = tf.length ? 'block' : 'none';
+  const fSig = tf.map(g => g.code).join(',');
+  if (fb.dataset.sig !== fSig) {
+    fb.dataset.sig = fSig;
+    const what = (g) => [g.spiral ? `Spiral × ${g.spiral}` : '', g.laminate ? `Laminate × ${g.laminate}` : ''].filter(Boolean).join(' · ');
+    fb.innerHTML = `<div class="gb-head"><strong>To finish: ${tf.length} order${tf.length > 1 ? 's' : ''}</strong><span>Printed. Bind or laminate, then tap Ready. The customer is told straight away.</span></div>` +
+      tf.map(g => `<div class="gb-row"><span class="code-cell">${esc(g.code)}</span><span class="filename-cell" title="${esc(g.filename)}">${esc(g.filename)}</span><span>${esc(what(g))}</span><button class="btn sm primary" onclick="finishJob('${esc(g.code)}', this)">Ready</button></div>`).join('');
+  }
+
   const failed = (stats.recentJobs || []).filter(j => j.status === 'failed').length;
   $('failedBanner').style.display = failed ? 'flex' : 'none';
   $('failedCount').textContent = failed;
@@ -230,6 +242,12 @@ async function glossyPrint(code, btn) {
   const r = await window.docufast.paperReady(code);
   if (!r.ok) { btn.disabled = false; btn.textContent = 'Glossy loaded — Print'; toast(r.error || 'Could not start printing'); return; }
   toast(`Printing ${code} on glossy paper`);
+}
+async function finishJob(code, btn) {
+  btn.disabled = true; btn.textContent = 'Saving…';
+  const r = await window.docufast.jobFinished(code);
+  if (!r.ok) { btn.disabled = false; btn.textContent = 'Ready'; toast(r.error || 'Could not mark it ready'); return; }
+  toast(`${code} is ready. The customer has been told.`);
 }
 function setJobFilter(v) { jobFilter = v; renderJobsTab(); }
 

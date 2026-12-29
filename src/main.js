@@ -647,6 +647,19 @@ ipcMain.handle('paper-ready', async (_, code) => {
   } catch (e) { return { ok: false, error: `Could not reach the server — ${e.message}` }; }
 });
 
+// Binding / lamination done: the order is ready and the customer is told.
+ipcMain.handle('job-finished', async (_, code) => {
+  try {
+    const fetch = (await getFetch());
+    const res = await fetch(`${CLOUD_URL}/api/admin/jobs/${encodeURIComponent(String(code))}/finished`, { method: 'POST', headers: { 'x-agent-key': store.get('agentKey') } });
+    if (!res.ok) { const d = await res.json().catch(() => ({})); return { ok: false, error: d?.error || `Could not mark it ready (${res.status})` }; }
+    logPrint(`FINISHED ${code}: binding / lamination done, customer told`);
+    stats.toFinish = (stats.toFinish || []).filter(j => j.code !== code);
+    pollOnce();
+    return { ok: true };
+  } catch (e) { return { ok: false, error: `Could not reach the server — ${e.message}` }; }
+});
+
 ipcMain.handle('retry-job', async (_, code, reprint = false) => {
   const agentKey = store.get('agentKey');
   try {
@@ -1247,6 +1260,8 @@ async function pollOnce() {
     if (typeof data.printerRouting === 'boolean' && data.printerRouting !== printerRouting) { printerRouting = data.printerRouting; stats.printerRouting = printerRouting; heartbeat(); }
     // Paid glossy-paper orders waiting until the shop loads glossy paper (no photo printer set up).
     stats.glossyWaiting = Array.isArray(data.glossyWaiting) ? data.glossyWaiting.slice(0, 20) : [];
+    // Printed orders to bind or laminate (server 2026-12-29+). Shown on Home with a Ready button.
+    stats.toFinish = Array.isArray(data.toFinish) ? data.toFinish.slice(0, 20) : [];
     for (const g of stats.glossyWaiting) {
       if (!glossyNotified.has(g.code)) { glossyNotified.add(g.code); notify('DocuFast — Load GLOSSY photo paper', `Order ${g.code} (${g.filename}) is paid for glossy photo paper. Load glossy paper, then press Print in DocuFast.`); }
     }
