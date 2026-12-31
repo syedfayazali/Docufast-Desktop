@@ -2,7 +2,7 @@
 // Main process: manages the system tray, spawns the background print loop,
 // and serves the dashboard window. Runs silently on Windows startup.
 
-const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, Notification, powerMonitor, powerSaveBlocker, session } = require('electron');
+const { app, BrowserWindow, Tray, Menu, nativeImage, ipcMain, shell, Notification, powerMonitor, powerSaveBlocker, session, safeStorage } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const path = require('path');
 const fs = require('fs');
@@ -74,6 +74,24 @@ const store = new Store({
     lastAutoInstall: { type: 'object', default: {} },  // { version, at } of the last automatic update attempt
   },
 });
+
+// The shop's sign-in token and print key are kept encrypted with Windows' own protection (DPAPI,
+// through Electron safeStorage): copying config.json to another PC or user gives nothing usable.
+// Older plain values still read, and are encrypted the next time the app starts.
+const SECRET_KEYS = new Set(['session', 'agentKey']);
+const rawGet = store.get.bind(store), rawSet = store.set.bind(store);
+function canSeal() { try { return app.isReady() && safeStorage.isEncryptionAvailable(); } catch { return false; } }
+function seal(v) {
+  if (!v || typeof v !== 'string' || v.startsWith('enc:') || !canSeal()) return v;
+  try { return 'enc:' + safeStorage.encryptString(v).toString('base64'); } catch { return v; }
+}
+function unseal(v) {
+  if (typeof v !== 'string' || !v.startsWith('enc:')) return v;
+  try { return safeStorage.decryptString(Buffer.from(v.slice(4), 'base64')); } catch { return ''; }
+}
+store.get = (k, d) => { const v = rawGet(k, d); return SECRET_KEYS.has(k) ? unseal(v) : v; };
+store.set = (k, v) => (typeof k === 'string' && SECRET_KEYS.has(k) ? rawSet(k, seal(v)) : rawSet(k, v));
+function sealStoredSecrets() { for (const k of SECRET_KEYS) { const v = rawGet(k); if (v && !String(v).startsWith('enc:')) rawSet(k, seal(v)); } }
 
 const isDev = process.argv.includes('--dev');
 
@@ -183,7 +201,7 @@ const loginItem = () => app.setLoginItemSettings({ openAtLogin: store.get('autoL
 loginItem();
 if (!app.requestSingleInstanceLock()) { app.quit(); }
 app.on('second-instance', () => { if (authWindow && !authWindow.isDestroyed()) { authWindow.show(); authWindow.focus(); } else openDashboard(); });
-app.whenReady().then(init);
+app.whenReady().then(() => { sealStoredSecrets(); return init(); });
 app.on('window-all-closed', e => e.preventDefault()); // stay alive even if window closed
 
 // Closing the dashboard only hides it (printing goes on in the background). But when the app
@@ -411,7 +429,7 @@ function openAuthWindow(step, parent) {
   authWindow = new BrowserWindow({
     width: 940, height: 660, resizable: false, maximizable: false, title: 'DocuFast India', icon: assetPath('icon.ico'),
     backgroundColor: '#0A2E6E', autoHideMenuBar: true, parent: parent || undefined, modal: !!parent,
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   authWindow.setMenuBarVisibility(false);
   authWindow.loadFile(path.join(__dirname, '..', 'dashboard', 'auth.html'), { query: { step: step || 'signin' } });
@@ -579,7 +597,7 @@ function openDashboard(tab = 'dashboard') {
 }
 
 // ---- IPC handlers (dashboard ↔ main process) ----
-ipcMain.handle('get-config', () => ({ ...store.store, printerRouting, session: undefined, signedIn: !!store.get('session'), printedCodes: undefined, cloudUrl: CLOUD_URL, publicUrl: 'https://print.docufastindia.com', computerName: os.hostname(), appVersion: app.getVersion(), logDir: getLogDir() }));
+ipcMain.handle('get-config', () => ({ ...store.store, agentKey: store.get('agentKey'), printerRouting, session: undefined, signedIn: !!store.get('session'), printedCodes: undefined, cloudUrl: CLOUD_URL, publicUrl: 'https://print.docufastindia.com', computerName: os.hostname(), appVersion: app.getVersion(), logDir: getLogDir() }));
 const SETTABLE = {
   agentKey: 'string', sumatraPath: 'string', printerName: 'string', autoLaunch: 'boolean',
   printerBw: 'string', printerColor: 'string', printerPhoto: 'string',
