@@ -37,7 +37,7 @@ That single `.exe` is what you give to each shop. Double-click installs it silen
 ## What happens when a shop installs it
 
 1. First run opens a 3-step setup wizard:
-   - Enter the cloud URL (`https://docufast-nu.vercel.app`)
+   - Enter the cloud URL (`https://print.docufastindia.com`)
    - Enter their shop API key (you generate this in the owner dashboard)
    - Set SumatraPDF path and optional printer name
 2. App installs to `C:\Users\...\AppData\Local\DocuFast Agent\`
@@ -58,7 +58,7 @@ npm run dev
 
 ## Giving each shop their key
 
-1. Go to `https://docufast-nu.vercel.app/owner`
+1. Go to `https://print.docufastindia.com/owner`
 2. Enter your owner key → click **+ Add shop**
 3. Fill in the shop name and slug → **Create shop**
 4. Copy the API key shown (only shown once)

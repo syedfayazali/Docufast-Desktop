@@ -21,7 +21,7 @@ app.setName('DocuFast Agent');
 // Cloud URL is baked in at build time — shops never need to enter this.
 // To update it, change this constant and rebuild the .exe.
 const pcReady = require('./pcReady');
-const CLOUD_URL = 'https://docufast-nu.vercel.app';
+const CLOUD_URL = 'https://print.docufastindia.com'; // Oracle (Hyderabad) via Cloudflare; was docufast-nu.vercel.app
 
 // Live wake-up connection (Supabase Realtime). The anon key is public by
 // design: it can only read/send the empty shop wake-up pings allowed by the
